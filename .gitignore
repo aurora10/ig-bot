@@ -1,0 +1,27 @@
+# Secrets — never commit
+.env
+accounts.json
+
+# Local data and job state
+inbox/
+queue/
+done/
+failed/
+media/
+logs/
+reports/
+run.lock
+
+# Media files
+*.mp4
+*.mov
+*.jpg
+*.jpeg
+*.png
+*.webp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.DS_Store

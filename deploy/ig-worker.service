@@ -1,0 +1,15 @@
+[Unit]
+Description=Instagram publisher worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ig-agent
+Environment=IG_HOME=/opt/ig-agent
+ExecStart=/opt/ig-agent/.venv/bin/python scripts/ig_worker.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
