@@ -96,6 +96,7 @@ def dirs() -> dict:
     return {
         "root": root,
         "inbox": root / "inbox",
+        "drafts": root / "drafts",
         "queue": root / "queue",
         "done": root / "done",
         "failed": root / "failed",

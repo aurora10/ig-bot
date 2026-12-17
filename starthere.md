@@ -1,12 +1,11 @@
 # Instagram publisher — implementation plan (v2)
 
 Status: rewritten 2026-12-15 after reviewing v1 (kept as `starthere.v1.md`).
-**Build: M0–M4 code written and verified offline (`./ig verify` covers the Reel
-path, feed image, Story photo, two accounts, lost publish reply, transient retry,
-container error, and missed jobs). Not yet run against real Meta — that needs the
-real account credentials, an S3/R2 bucket, and the always-on server.** See
-`README.md` for usage. The Facebook bot lives in `../fb-agent` and keeps working.
-Do not edit it.
+**Build: M0–M4 code written and verified offline. Live on 2026-12-17: first Reel and
+first feed image published to @constructief_bouw; S3 image host working. Remaining:
+deploy the worker to the server (Docker + GitHub Actions) and a live multi-account
+test.** See `README.md` for usage. The Facebook bot lives in `../fb-agent` and keeps
+working. Do not edit it.
 
 ## What we are building
 
@@ -157,6 +156,12 @@ a human verifies — never a second post.
 
 A job = one account + one format + one media file + one caption + one publish time.
 
+You normally do not create jobs by hand: drop a media file plus a same-name `.txt`
+caption into `inbox/`, and the worker ingests it. Video defaults to a Reel, image to a
+feed post; `-story` in the filename makes a Story; `format:` and `account:` lines in the
+txt override. The ingest assigns the next free slot every 2 days at 19:05 in the account
+timezone and moves handled files to `inbox/processed/` (errors to `inbox/rejected/`).
+
 ### State machine
 
 ```
@@ -227,6 +232,7 @@ ig-agent/
   .env                 app keys, OpenAI key, PUBLIC_MEDIA_BASE_URL, image-host keys
   accounts.json        per-account ids + tokens + time zone (gitignored, chmod 600)
   inbox/               media you drop in
+  drafts/              prepared posts waiting for a publish time
   queue/               one JSON per job (source of truth)
   done/                finished jobs, with Meta's post ids and permalinks
   failed/              failed/missed jobs, with the error recorded
@@ -258,8 +264,9 @@ ig-agent/
 
 ## The timer and server
 
-- Runs as a persistent loop under **systemd** (`Restart=always`), not cron — it must hold
-  a lock and keep polling a container mid-publish across restarts.
+- Runs as a persistent loop in a **Docker container** (`restart: unless-stopped`), not
+  cron — it must hold a lock and keep polling a container mid-publish across restarts.
+  The GitHub Actions workflow builds the image and restarts the container.
 - Every loop (say every 20 s): take the lock, find jobs where
   `publish_at <= now`, and publish them.
 - **Catch-up grace window (30 min):** a job is published late if it is still within
@@ -297,12 +304,17 @@ Commands:
 | `ig add-account NAME ...` | write one account into `accounts.json` |
 | `ig accounts` | list accounts |
 | `ig submit <file> <format> --caption … --at 19:05 [--account …]` | validate, normalize, queue |
+| `ig submit ... --draft` | validate and prepare a post; no publish time yet |
 | `ig submit ... --dry-run` | validate and print the plan; nothing queued |
+| `ig drafts` | list prepared drafts |
+| `ig publish-draft <job-id> --at HH:MM` | give a draft a publish time and queue it |
 | `ig list` | queue with states and next due time |
 | `ig cancel <job-id>` | cancel before publish |
 | `ig report` | failures, missed, published, quota |
+| `ig ingest` | turn files dropped in `inbox/` into scheduled posts |
+| `ig push FILE --caption "..."` | send a file + caption to the server inbox over SSH |
 | `ig verify` | one end-to-end run against the mock, nothing real |
-| `ig worker` | start the timer (what systemd runs) |
+| `ig worker` | start the timer (what the Docker container runs) |
 
 ## Security
 
@@ -324,9 +336,10 @@ Commands:
 - **M2 — feed image and Story photo.** R2/S3 host live; image validate/crop/normalize;
   publish both formats. **Accept:** one real feed image and one real Story photo go out.
 - **M3 — worker on the server.** Due jobs publish on time; retry/backoff; startup
-  reconciliation; 100-posts/24h and call budget; 30-minute catch-up; `report`. systemd
-  unit with `Restart=always`. **Accept:** a queued Reel publishes on schedule from the
-  server, and a missed-time job is either published late or marked `missed`.
+  reconciliation; 100-posts/24h and call budget; 30-minute catch-up; `report`. Docker
+  container with `restart: unless-stopped`, deployed by GitHub Actions. **Accept:** a
+  queued Reel publishes on schedule from the server, and a missed-time job is either
+  published late or marked `missed`.
 - **M4 — many accounts.** Add-account flow; per-account queue, token, and time zone.
   **Accept:** two accounts publish on their own clocks.
 - **M5 (deferred) — image generation** from a prompt for feed posts, reusing
@@ -361,7 +374,9 @@ no Facebook Page token is needed. Docs:
    then `./ig check`.
 7. Keep the app **Live**.
 8. Create the R2/S3 bucket, set `PUBLIC_MEDIA_BASE_URL` and the host keys in `.env`.
-9. Install `ffmpeg` and `ffprobe`; provision the always-on server; `bash deploy/install.sh`.
+9. Provision the Docker server, put `.env` at `/opt/ig-agent/.env` and `accounts.json`
+   at `/opt/ig-agent/data/accounts.json`, then deploy with GitHub Actions (the image
+   contains ffmpeg and ffprobe). See `docs/deploy.md`.
 
 ## Open items to fill in
 

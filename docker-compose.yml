@@ -1,0 +1,20 @@
+services:
+  worker:
+    build: .
+    image: ghcr.io/aurora10/ig-bot:latest
+    restart: unless-stopped
+    # No ports and no Traefik labels: this worker has no web server.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    env_file:
+      - .env
+    environment:
+      IG_HOME: /data
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./data:/data
+    working_dir: /app
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

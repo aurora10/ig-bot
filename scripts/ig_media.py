@@ -157,18 +157,24 @@ def normalize_video(src, dst, fmt):
     # 9:16 cover-crop at 1080x1920, 30 fps, H.264 + AAC (or silent), faststart.
     vf = ("scale=1080:1920:force_original_aspect_ratio=increase,"
           "crop=1080:1920,fps=30")
-    cmd = [
-        "ffmpeg", "-y", "-i", str(src),
+    cmd = ["ffmpeg", "-y", "-i", str(src)]
+    if not has_audio:
+        # Meta's Reel spec lists an AAC audio track; give silent videos one.
+        cmd += ["-f", "lavfi", "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    cmd += ["-map", "0:v:0"]
+    if has_audio:
+        cmd += ["-map", "0:a:0"]
+    else:
+        cmd += ["-map", "1:a:0"]
+    cmd += [
         "-vf", vf,
         "-c:v", "libx264", "-preset", "medium", "-profile:v", "high",
         "-pix_fmt", "yuv420p",
         "-b:v", "8M", "-maxrate", "25M", "-bufsize", "50M",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+        "-movflags", "+faststart", "-r", "30", "-shortest", str(dst),
     ]
-    if has_audio:
-        cmd += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000"]
-    else:
-        cmd += ["-an"]
-    cmd += ["-movflags", "+faststart", "-r", "30", str(dst)]
     _run(cmd)
 
 

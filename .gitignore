@@ -4,6 +4,8 @@ accounts.json
 
 # Local data and job state
 inbox/
+drafts/
+data/
 queue/
 done/
 failed/

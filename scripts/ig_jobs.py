@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Job commands: submit, list, cancel, report, add-account."""
 import argparse
+import os
 import re
+import shutil
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -78,25 +81,40 @@ def cmd_submit(args):
     tz = acct.get("timezone")
     if not tz:
         die(f"account '{acct_name}' has no timezone in accounts.json")
-    if args.now:
-        publish_at = now_utc()
-        local_txt = publish_at.astimezone(ZoneInfo(tz)).strftime("%H:%M")
-    else:
-        if not args.at:
-            die("pass --at HH:MM or --now")
-        publish_at = resolve_publish_at(args.date, args.at, tz)
-        local_txt = args.at
 
-    if args.dry_run:
-        log(f"dry-run: valid {fmt} for account '{acct_name}'")
-        log(f"dry-run: would publish at {publish_at.strftime('%Y-%m-%d %H:%M')} "
-            f"{tz} ({iso(publish_at)} UTC)")
-        log("dry-run: nothing queued, nothing sent")
+    if args.draft and args.dry_run:
+        log(f"dry-run: valid {fmt} for account '{acct_name}' (draft, no publish time)")
         try:
             dst.unlink()
         except OSError:
             pass
         return
+
+    publish_at = None
+    local_txt = None
+    local_dt = None
+    if not args.draft:
+        if args.now:
+            publish_at = now_utc()
+            local_dt = publish_at.astimezone(ZoneInfo(tz))
+            local_txt = local_dt.strftime("%H:%M")
+        else:
+            if not args.at:
+                die("pass --at HH:MM, --now, or --draft")
+            publish_at = resolve_publish_at(args.date, args.at, tz)
+            local_dt = publish_at.astimezone(ZoneInfo(tz))
+            local_txt = args.at
+
+        if args.dry_run:
+            log(f"dry-run: valid {fmt} for account '{acct_name}'")
+            log(f"dry-run: would publish at {local_dt.strftime('%Y-%m-%d %H:%M')} "
+                f"{tz} ({iso(publish_at)} UTC)")
+            log("dry-run: nothing queued, nothing sent")
+            try:
+                dst.unlink()
+            except OSError:
+                pass
+            return
 
     job = {
         "job_id": job_id,
@@ -106,8 +124,8 @@ def cmd_submit(args):
         "caption": caption,
         "publish_at_local": local_txt,
         "timezone": tz,
-        "publish_at": iso(publish_at),
-        "status": "validated",
+        "publish_at": iso(publish_at) if publish_at else None,
+        "status": "draft" if args.draft else "validated",
         "attempts": 0,
         "container_id": None,
         "media_id": None,
@@ -116,10 +134,58 @@ def cmd_submit(args):
         "created_at": iso(now_utc()),
         "updated_at": iso(now_utc()),
     }
+    if args.draft:
+        atomic_write_json(dirs()["drafts"] / f"{job_id}.json", job)
+        log(f"drafted {job_id}  {fmt}  {acct_name}  (no publish time)")
+        log(f"media: {dst}")
+        return
     save_job(job)
     log(f"queued {job_id}  {fmt}  {acct_name}  "
-        f"{publish_at.strftime('%Y-%m-%d %H:%M')} {tz}  ({iso(publish_at)} UTC)")
+        f"{local_dt.strftime('%Y-%m-%d %H:%M')} {tz}  ({iso(publish_at)} UTC)")
     log(f"media: {dst}")
+
+
+def cmd_drafts(args):
+    files = sorted(dirs()["drafts"].glob("*.json"))
+    if not files:
+        print("no drafts")
+        return
+    print(f"{'job_id':16} {'format':11} {'account':12} caption")
+    for p in files:
+        j = read_json(p)
+        if not j:
+            continue
+        cap = (j.get("caption") or "").replace("\n", " ")[:50]
+        print(f"{j['job_id']:16} {j['format']:11} {j['account']:12} {cap}")
+
+
+def cmd_publish_draft(args):
+    p = dirs()["drafts"] / f"{args.job_id}.json"
+    job = read_json(p, None)
+    if not job:
+        die(f"no draft {args.job_id}")
+    acct = get_account(job["account"])
+    tz = acct.get("timezone") or job.get("timezone")
+    if not tz:
+        die(f"account '{job['account']}' has no timezone")
+    if args.now:
+        publish_at = now_utc()
+        local_txt = publish_at.astimezone(ZoneInfo(tz)).strftime("%H:%M")
+    else:
+        if not args.at:
+            die("pass --at HH:MM or --now")
+        publish_at = resolve_publish_at(args.date, args.at, tz)
+        local_txt = args.at
+    job["publish_at"] = iso(publish_at)
+    job["publish_at_local"] = local_txt
+    job["timezone"] = tz
+    job["status"] = "validated"
+    job["updated_at"] = iso(now_utc())
+    p.unlink()
+    save_job(job)
+    local_dt = publish_at.astimezone(ZoneInfo(tz))
+    log(f"scheduled {job['job_id']}  {local_dt.strftime('%Y-%m-%d %H:%M')} {tz} "
+        f"({iso(publish_at)} UTC)")
 
 
 def cmd_list(args):
@@ -222,6 +288,243 @@ def cmd_add_account(args):
     log(f"saved account '{args.name}' to {accounts_path()} (chmod 600)")
 
 
+def cmd_host_check(args):
+    """Upload a tiny test image, fetch it from its public URL, then delete it."""
+    import tempfile
+    import requests
+    from PIL import Image
+    import ig_host
+
+    fd, tmp = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    try:
+        Image.new("RGB", (64, 64), (240, 240, 240)).save(tmp, "JPEG", quality=80)
+        key = f"ig/_hostcheck_{new_job_id()}.jpg"
+        url = ig_host.upload_image(tmp, key)
+        r = requests.get(url, timeout=30)
+        print("public url :", url)
+        print("http status:", r.status_code, "content-type:", r.headers.get("content-type"))
+        if r.status_code != 200 or not r.content.startswith(b"\xff\xd8"):
+            die("public URL did not return the test image. Check the bucket policy "
+                "and Block Public Access (bucket and account).")
+        ig_host.delete_key(key)
+        print("host-check: ok")
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+
+INGEST_EVERY_DAYS = 2
+INGEST_SLOT_HOUR = 19
+INGEST_SLOT_MINUTE = 5
+INGEST_GRACE_SECONDS = 5
+
+
+def _media_kind(path):
+    ext = path.suffix.lower()
+    if ext in (".mp4", ".mov", ".m4v"):
+        return "video"
+    if ext in (".jpg", ".jpeg", ".png", ".webp"):
+        return "image"
+    return None
+
+
+def _parse_sidecar(text):
+    fmt = None
+    account = None
+    caption_lines = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(format|account)\s*[:=]\s*(.+?)\s*$", line, re.I)
+        if m:
+            if m.group(1).lower() == "format":
+                fmt = m.group(2).strip().lower()
+            else:
+                account = m.group(2).strip()
+        else:
+            caption_lines.append(line)
+    return fmt, account, "\n".join(caption_lines).strip()
+
+
+def _unique_dest(folder, name):
+    dest = folder / name
+    if not dest.exists():
+        return dest
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    i = 1
+    while True:
+        cand = folder / f"{stem}-{i}{suffix}"
+        if not cand.exists():
+            return cand
+        i += 1
+
+
+def _move_to(folder, path):
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(path), str(_unique_dest(folder, path.name)))
+
+
+def _reject_ingest(media, caption_file, rejected, reason):
+    print(f"rejected {media.name}: {reason}", file=sys.stderr)
+    _move_to(rejected, media)
+    if caption_file.exists():
+        _move_to(rejected, caption_file)
+
+
+def _taken_slots(account):
+    taken = []
+    for j in list_jobs("queue", account=account):
+        if j.get("publish_at"):
+            try:
+                taken.append(parse_iso(j["publish_at"]))
+            except ValueError:
+                pass
+    return taken
+
+
+def _next_slot(acct, taken, now):
+    zone = ZoneInfo(acct["timezone"])
+    day = datetime.now(zone).date() + timedelta(days=1)
+    while True:
+        local = datetime(day.year, day.month, day.day,
+                         INGEST_SLOT_HOUR, INGEST_SLOT_MINUTE, tzinfo=zone)
+        cand = local.astimezone(timezone.utc)
+        if cand > now and all(abs((cand - t).total_seconds()) > 3600 for t in taken):
+            return cand
+        day += timedelta(days=INGEST_EVERY_DAYS)
+
+
+def ingest_inbox():
+    """Turn media files dropped in inbox/ into queued jobs.
+
+    Same-name .txt holds the caption. Optional metadata lines:
+      format: reel | feed_image | story_photo | story_video
+      account: <name>
+    A filename ending in -story is a Story and needs no caption file.
+    Default schedule: every 2 days at 19:05 in the account timezone.
+    """
+    from filelock import FileLock, Timeout
+    ensure_dirs()
+    inbox = dirs()["inbox"]
+    processed = inbox / "processed"
+    rejected = inbox / "rejected"
+    lock = FileLock(str(dirs()["root"] / "ingest.lock"))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return 0
+    try:
+        now_ts = time.time()
+        media_files = []
+        for p in sorted(inbox.iterdir(), key=lambda x: (x.stat().st_mtime, x.name)):
+            if not p.is_file() or p.suffix.lower() == ".txt":
+                continue
+            if _media_kind(p) is None:
+                continue
+            if now_ts - p.stat().st_mtime < INGEST_GRACE_SECONDS:
+                continue
+            media_files.append(p)
+        if not media_files:
+            return 0
+        accts = load_accounts()
+        taken_cache = {}
+        count = 0
+        for media in media_files:
+            kind = _media_kind(media)
+            txt = media.with_suffix(".txt")
+            is_story_name = media.stem.lower().endswith("-story")
+            fmt = "REEL" if kind == "video" else "FEED_IMAGE"
+            caption = ""
+            account_name = None
+            if txt.exists():
+                fmt_side, account_name, caption = _parse_sidecar(
+                    txt.read_text(encoding="utf-8"))
+                if fmt_side:
+                    fmt = fmt_side.upper()
+                if fmt not in ig_media.ALL_FORMATS:
+                    _reject_ingest(media, txt, rejected, f"unknown format '{fmt}'")
+                    continue
+            elif not is_story_name:
+                continue  # no caption file yet: wait
+            if is_story_name and not txt.exists():
+                fmt = "STORY_VIDEO" if kind == "video" else "STORY_PHOTO"
+            if fmt.startswith("STORY"):
+                if caption:
+                    print(f"note: story '{media.name}' has no caption; text ignored",
+                          file=sys.stderr)
+                caption = ""
+            errs = _caption_errors(caption, fmt)
+            if errs:
+                _reject_ingest(media, txt, rejected, " ".join(errs))
+                continue
+            if account_name:
+                if account_name not in accts:
+                    _reject_ingest(media, txt, rejected,
+                                   f"unknown account '{account_name}'")
+                    continue
+                acct_name = account_name
+            elif len(accts) == 1:
+                acct_name = next(iter(accts))
+            else:
+                _reject_ingest(media, txt, rejected,
+                               "several accounts: add 'account: NAME' to the txt")
+                continue
+            acct = accts[acct_name]
+            if not acct.get("timezone"):
+                _reject_ingest(media, txt, rejected, "account has no timezone")
+                continue
+            job_id = new_job_id()
+            ext = "jpg" if fmt in ig_media.IMAGE_FORMATS else "mp4"
+            dst = dirs()["media"] / f"{job_id}.{ext}"
+            try:
+                ig_media.normalize(media, dst, fmt)
+            except Exception as e:
+                _reject_ingest(media, txt, rejected, f"normalization failed: {e}")
+                continue
+            if acct_name not in taken_cache:
+                taken_cache[acct_name] = _taken_slots(acct_name)
+            publish_at = _next_slot(acct, taken_cache[acct_name], now_utc())
+            taken_cache[acct_name].append(publish_at)
+            slot_label = f"{INGEST_SLOT_HOUR:02d}:{INGEST_SLOT_MINUTE:02d}"
+            job = {
+                "job_id": job_id,
+                "account": acct_name,
+                "format": fmt,
+                "media_file": str(dst),
+                "caption": caption,
+                "publish_at_local": slot_label,
+                "timezone": acct["timezone"],
+                "publish_at": iso(publish_at),
+                "status": "validated",
+                "attempts": 0,
+                "container_id": None,
+                "media_id": None,
+                "permalink": None,
+                "error": None,
+                "created_at": iso(now_utc()),
+                "updated_at": iso(now_utc()),
+            }
+            save_job(job)
+            _move_to(processed, media)
+            if txt.exists():
+                _move_to(processed, txt)
+            local = publish_at.astimezone(ZoneInfo(acct["timezone"]))
+            print(f"ingested {media.name} -> {job_id}  {fmt}  "
+                  f"{local.strftime('%Y-%m-%d %H:%M')} {acct['timezone']}")
+            count += 1
+        return count
+    finally:
+        lock.release()
+
+
+def cmd_ingest(args):
+    n = ingest_inbox()
+    print(f"ingested {n} file(s)")
+
+
 def cmd_accounts(args):
     accts = _read_accounts_lenient()
     if not accts:
@@ -247,9 +550,21 @@ def main(argv=None):
     s.add_argument("--date", help="YYYY-MM-DD in the account timezone")
     s.add_argument("--at", help="HH:MM wall clock in the account timezone")
     s.add_argument("--now", action="store_true", help="publish on the next worker pass")
+    s.add_argument("--draft", action="store_true",
+                   help="prepare only; no publish time, worker ignores it")
     s.add_argument("--dry-run", action="store_true",
                    help="validate and print; do not queue")
     s.set_defaults(func=cmd_submit)
+
+    s = sub.add_parser("drafts", help="list prepared drafts")
+    s.set_defaults(func=cmd_drafts)
+
+    s = sub.add_parser("publish-draft", help="schedule a prepared draft")
+    s.add_argument("job_id")
+    s.add_argument("--date")
+    s.add_argument("--at")
+    s.add_argument("--now", action="store_true")
+    s.set_defaults(func=cmd_publish_draft)
 
     s = sub.add_parser("list", help="show the queue")
     s.set_defaults(func=cmd_list)
@@ -270,6 +585,12 @@ def main(argv=None):
     s.add_argument("--timezone", required=True)
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_add_account)
+
+    s = sub.add_parser("host-check", help="test the S3/R2 upload and public URL")
+    s.set_defaults(func=cmd_host_check)
+
+    s = sub.add_parser("ingest", help="turn files dropped in inbox/ into queued jobs")
+    s.set_defaults(func=cmd_ingest)
 
     s = sub.add_parser("accounts", help="list accounts")
     s.set_defaults(func=cmd_accounts)

@@ -15,6 +15,7 @@ from ig_common import (
     die, dirs, ensure_dirs, iso, load_accounts, log, now_utc, parse_iso,
 )
 from ig_store import due_jobs, list_jobs, save_job, transition
+from ig_jobs import ingest_inbox
 import ig_api
 import ig_host
 import ig_media
@@ -285,6 +286,10 @@ def run(once=False):
                     log(f"  published {job['job_id']} media_id={job.get('media_id')}")
                 except Exception as e:
                     handle_error(job, e)
+            try:
+                ingest_inbox()
+            except Exception as e:
+                log(f"ingest failed: {e}")
             if once:
                 break
             time.sleep(POLL_INTERVAL)

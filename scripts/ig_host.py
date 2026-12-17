@@ -11,13 +11,15 @@ from ig_common import env
 
 
 def _client(endpoint=None):
+    endpoint = endpoint or env("S3_ENDPOINT_URL", required=False)
+    # Path-style for custom endpoints such as Cloudflare R2; virtual-hosted for AWS S3
+    # (AWS is deprecating path-style for new buckets).
     kwargs = {
         "aws_access_key_id": env("S3_ACCESS_KEY_ID"),
         "aws_secret_access_key": env("S3_SECRET_ACCESS_KEY"),
         "region_name": env("S3_REGION", required=False, default="auto"),
-        "config": Config(s3={"addressing_style": "path"}),
+        "config": Config(s3={"addressing_style": "path" if endpoint else "virtual"}),
     }
-    endpoint = endpoint or env("S3_ENDPOINT_URL", required=False)
     if endpoint:
         kwargs["endpoint_url"] = endpoint
     return boto3.client("s3", **kwargs)

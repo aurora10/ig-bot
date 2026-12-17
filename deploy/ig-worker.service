@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=__APP_USER__
+Group=__APP_GROUP__
 WorkingDirectory=/opt/ig-agent
 Environment=IG_HOME=/opt/ig-agent
 ExecStart=/opt/ig-agent/.venv/bin/python scripts/ig_worker.py

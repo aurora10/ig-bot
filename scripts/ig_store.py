@@ -14,7 +14,7 @@ from pathlib import Path
 from ig_common import atomic_write_json, dirs, iso, now_utc, parse_iso, read_json
 
 STATES = {
-    "pending", "validating", "validated", "uploading", "container_ready",
+    "pending", "validating", "validated", "draft", "uploading", "container_ready",
     "publishing", "published", "failed", "cancelled", "missed",
 }
 FINAL = {"published", "failed", "cancelled", "missed"}

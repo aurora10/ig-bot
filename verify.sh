@@ -297,5 +297,31 @@ assert r["width"] == 1080 and r["height"] == 1920, r
 print("normalize: ok")
 PY
 
+echo "== inbox ingest =="
+rm -f "$TMP"/done/*.json "$TMP"/queue/*.json "$TMP"/failed/*.json
+mkdir -p "$TMP/inbox"
+cp "$TMP/feed.jpg" "$TMP/inbox/auto-post.jpg"
+{
+  echo "account: mock"
+  echo "Auto test post #bouwen"
+} > "$TMP/inbox/auto-post.txt"
+touch -t 202001010000 "$TMP/inbox/auto-post.jpg" "$TMP/inbox/auto-post.txt"
+"$PY" scripts/ig_jobs.py ingest
+"$PY" - <<'PY'
+import os
+from pathlib import Path
+from ig_store import list_jobs
+q = list_jobs("queue")
+assert len(q) == 1, q
+j = q[0]
+assert j["format"] == "FEED_IMAGE" and j["status"] == "validated", j
+assert j["account"] == "mock", j
+assert "Auto test post" in j["caption"], j["caption"]
+assert j["publish_at_local"] == "19:05", j["publish_at_local"]
+assert j["timezone"] == "Europe/Brussels", j["timezone"]
+assert Path(os.environ["IG_HOME"], "inbox", "processed", "auto-post.jpg").exists()
+print("ingest: ok")
+PY
+
 echo
 echo "verify: ok"
