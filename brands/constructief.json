@@ -1,0 +1,33 @@
+{
+  "id": "constructief",
+  "name": "CONSTRUCTIEF",
+  "handle": "@constructief_bouw",
+  "website": "constructief-bouw.be",
+  "cta_footer": "constructief-bouw.be · link in bio",
+  "language": "nl",
+  "tone": "Calm, authoritative, pragmatic B2B Belgian/Dutch construction tone. Short punchy sentences. No hype emojis or fluff.",
+  "audience": "Belgian and Dutch general contractors (aannemers) dealing with crew shortages, compliance worries, and site delays.",
+  "value_props": [
+    "Persoonlijk gescreende Oost-Europese bouwteams",
+    "A1/Limosa-documentatie volledig in orde",
+    "14 dagen op proef op uw eigen werf",
+    "Betaling op resultaat, niet op voorhand"
+  ],
+  "palette": {
+    "bg": "#0E1318",
+    "bgElevated": "#172029",
+    "bgCardGlass": "rgba(18, 25, 33, 0.80)",
+    "text": "#F4EFE6",
+    "textMuted": "#A5B3C2",
+    "accent": "#E5A54B",
+    "accentSoft": "rgba(229, 165, 75, 0.16)",
+    "accent2": "#5BB4B6",
+    "accent2Soft": "rgba(91, 180, 182, 0.16)",
+    "danger": "#E06C65",
+    "dangerSoft": "rgba(224, 108, 101, 0.14)",
+    "border": "rgba(244, 239, 230, 0.15)",
+    "gridLine": "rgba(244, 239, 230, 0.05)"
+  },
+  "default_hashtags": ["#bouwen", "#aannemer", "#renovatie", "#werf", "#bouwteams"],
+  "default_cta_label": "Vraag uw team aan"
+}

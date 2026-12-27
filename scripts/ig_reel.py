@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+"""Prompt-to-Reel planner, selective scene editor/redo, and Remotion renderer.
+
+Workflow:
+  1. ./ig create-reel "detailed prompt" [--brand constructief] [--bg image.png] [--render]
+  2. ./ig redo-scene REEL_ID SCENE_INDEX "change instruction" [--no-render]
+  3. ./ig redo-caption REEL_ID "change instruction"
+  4. ./ig render-reel REEL_ID [--safe-zones]
+  5. ./ig undo-reel REEL_ID
+  6. ./ig approve-reel REEL_ID [--draft | --now | --at HH:MM] [--account NAME]
+  7. ./ig reels
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from ig_common import (
+    PROJECT, atomic_write_json, die, dirs, ensure_dirs, env, iso, log, now_utc, read_json,
+)
+import ig_media
+
+STUDIO_DIR = PROJECT / "studio"
+BRANDS_DIR = PROJECT / "brands"
+PUBLIC_ASSETS = STUDIO_DIR / "public" / "assets"
+
+SCENE_TYPES = (
+    "hero_hook",
+    "stat_showcase",
+    "icon_list",
+    "step_timeline",
+    "comparison",
+    "bento_grid",
+    "cta_outro",
+)
+
+BACKGROUND_MODES = ("blueprint", "photo", "beams")
+
+AVAILABLE_ICONS = [
+    "alert-triangle", "arrow-right", "award", "badge-check", "banknote", "bar-chart",
+    "briefcase", "building", "calendar-check", "check", "check-circle", "chevron-right",
+    "clipboard-check", "clock", "compass", "euro", "file-check", "file-text", "gauge",
+    "globe", "hammer", "handshake", "hard-hat", "layers", "lock", "map-pin",
+    "message-square", "phone-call", "ruler", "scale", "search-check", "shield",
+    "shield-check", "sparkles", "target", "thumbs-up", "timer", "trending-up",
+    "truck", "user-check", "users", "wallet", "wrench", "x", "x-circle", "zap",
+]
+_ICON_SET = set(AVAILABLE_ICONS)
+
+
+def reels_root() -> Path:
+    return dirs()["reels"]
+
+
+def reel_dir(reel_id: str) -> Path:
+    if not re.match(r"^[a-zA-Z0-9_-]{3,64}$", reel_id):
+        raise ValueError(f"invalid reel_id: {reel_id}")
+    return reels_root() / reel_id
+
+
+def spec_path(reel_id: str) -> Path:
+    return reel_dir(reel_id) / "spec.json"
+
+
+def output_mp4(reel_id: str) -> Path:
+    return reel_dir(reel_id) / "reel.mp4"
+
+
+def safezone_mp4(reel_id: str) -> Path:
+    return reel_dir(reel_id) / "reel-safezones.mp4"
+
+
+def contact_sheet_path(reel_id: str) -> Path:
+    return reel_dir(reel_id) / "contact-sheet.jpg"
+
+
+def history_dir(reel_id: str) -> Path:
+    return reel_dir(reel_id) / "history"
+
+
+def load_brand(brand_id: str = "constructief") -> dict:
+    p = BRANDS_DIR / f"{brand_id}.json"
+    if not p.exists():
+        available = [f.stem for f in sorted(BRANDS_DIR.glob("*.json"))] if BRANDS_DIR.exists() else []
+        raise FileNotFoundError(f"brand '{brand_id}' not found. Available: {available}")
+    return read_json(p)
+
+
+def list_brands() -> list[str]:
+    if not BRANDS_DIR.exists():
+        return []
+    return [f.stem for f in sorted(BRANDS_DIR.glob("*.json"))]
+
+
+def load_spec(reel_id: str) -> dict:
+    p = spec_path(reel_id)
+    if not p.exists():
+        raise FileNotFoundError(f"reel '{reel_id}' not found at {p}")
+    return read_json(p)
+
+
+def _snapshot_history(reel_id: str, spec: dict, note: str = "") -> str:
+    hd = history_dir(reel_id)
+    hd.mkdir(parents=True, exist_ok=True)
+    existing = sorted(hd.glob("v*.json"))
+    next_num = len(existing) + 1
+    fname = f"v{next_num:03d}.json"
+    payload = {"version": next_num, "saved_at": iso(now_utc()), "note": note, "spec": spec}
+    atomic_write_json(hd / fname, payload)
+    return fname
+
+
+def list_history(reel_id: str) -> list[dict]:
+    hd = history_dir(reel_id)
+    if not hd.exists():
+        return []
+    out = []
+    for p in sorted(hd.glob("v*.json"), reverse=True):
+        data = read_json(p)
+        if data:
+            out.append({
+                "file": p.name,
+                "version": data.get("version"),
+                "saved_at": data.get("saved_at"),
+                "note": data.get("note", ""),
+            })
+    return out
+
+
+def save_spec(reel_id: str, spec: dict, snapshot_note: str | None = None) -> dict:
+    rd = reel_dir(reel_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    p = spec_path(reel_id)
+    if snapshot_note is not None and p.exists():
+        prev = read_json(p)
+        if prev:
+            _snapshot_history(reel_id, prev, note=snapshot_note)
+    spec["updated_at"] = iso(now_utc())
+    atomic_write_json(p, spec)
+    return spec
+
+
+def undo_spec(reel_id: str) -> dict:
+    hd = history_dir(reel_id)
+    snaps = sorted(hd.glob("v*.json")) if hd.exists() else []
+    if not snaps:
+        raise ValueError("no previous versions to undo")
+    latest = snaps[-1]
+    data = read_json(latest)
+    prev_spec = data["spec"]
+    latest.unlink()
+    prev_spec["updated_at"] = iso(now_utc())
+    atomic_write_json(spec_path(reel_id), prev_spec)
+    return prev_spec
+
+
+def revert_to_version(reel_id: str, filename: str) -> dict:
+    p = history_dir(reel_id) / filename
+    if not p.exists():
+        raise FileNotFoundError(f"history version '{filename}' not found")
+    data = read_json(p)
+    current = load_spec(reel_id)
+    _snapshot_history(reel_id, current, note=f"before revert to {filename}")
+    target = data["spec"]
+    target["updated_at"] = iso(now_utc())
+    atomic_write_json(spec_path(reel_id), target)
+    return target
+
+
+def list_reels() -> list[dict]:
+    root = reels_root()
+    if not root.exists():
+        return []
+    items = []
+    for d in sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+        sp = d / "spec.json"
+        if not sp.exists():
+            continue
+        spec = read_json(sp)
+        if not spec:
+            continue
+        mp4 = d / "reel.mp4"
+        items.append({
+            "id": spec.get("id", d.name),
+            "title": spec.get("title", d.name),
+            "brand": (spec.get("brand") or {}).get("id", ""),
+            "scene_count": len(spec.get("scenes", [])),
+            "duration_sec": round(sum(float(s.get("durationSec", 3.5)) for s in spec.get("scenes", [])), 1),
+            "rendered": mp4.exists(),
+            "mp4_bytes": mp4.stat().st_size if mp4.exists() else 0,
+            "has_contact_sheet": (d / "contact-sheet.jpg").exists(),
+            "updated_at": spec.get("updated_at", ""),
+            "caption": spec.get("caption", ""),
+        })
+    return items
+
+
+def _stage_asset(reel_id: str, src_path: str | Path, subdir: str = "bg") -> str:
+    """Copy a local image/audio file into studio/public/assets/<reel_id>/ and return relative path."""
+    src = Path(src_path).expanduser().resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"asset not found: {src}")
+    ext = src.suffix.lower()
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", src.stem)[:40] + ext
+    dest_dir = PUBLIC_ASSETS / reel_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{subdir}_{safe_name}"
+    shutil.copy2(src, dest)
+    return f"assets/{reel_id}/{dest.name}"
+
+
+def _clean_icon(name: Any, fallback: str = "sparkles") -> str:
+    if not isinstance(name, str):
+        return fallback
+    k = name.strip().lower().replace("_", "-")
+    return k if k in _ICON_SET else fallback
+
+
+def normalize_scene(scene: dict, idx: int, default_bg: str | None = None) -> dict:
+    stype = str(scene.get("type", "icon_list")).strip().lower()
+    if stype not in SCENE_TYPES:
+        stype = "icon_list"
+    dur = float(scene.get("durationSec") or 3.8)
+    dur = max(2.0, min(8.0, round(dur, 1)))
+    bg = str(scene.get("background") or default_bg or ("beams" if stype in ("hero_hook", "comparison") else "blueprint")).lower()
+    if bg not in BACKGROUND_MODES:
+        bg = "photo" if default_bg == "photo" else "blueprint"
+
+    out: dict[str, Any] = {
+        "id": str(scene.get("id") or f"s{idx + 1}"),
+        "type": stype,
+        "durationSec": dur,
+        "background": bg,
+        "eyebrow": (scene.get("eyebrow") or "").strip(),
+        "headline": (scene.get("headline") or f"Punt {idx + 1}").strip(),
+    }
+    if scene.get("subheadline"):
+        out["subheadline"] = str(scene["subheadline"]).strip()
+    if scene.get("icon"):
+        out["icon"] = _clean_icon(scene["icon"])
+    if scene.get("backgroundAsset"):
+        out["backgroundAsset"] = str(scene["backgroundAsset"])
+
+    if stype == "stat_showcase":
+        if isinstance(scene.get("statTarget"), (int, float)):
+            out["statTarget"] = scene["statTarget"]
+        if scene.get("statValue") is not None:
+            out["statValue"] = str(scene["statValue"])
+        out["statPrefix"] = str(scene.get("statPrefix") or "")
+        out["statSuffix"] = str(scene.get("statSuffix") or "")
+        out["statLabel"] = str(scene.get("statLabel") or "")
+        out["statProgress"] = max(10, min(100, int(scene.get("statProgress") or 80)))
+        if isinstance(scene.get("items"), list):
+            out["items"] = [
+                {
+                    "icon": _clean_icon(it.get("icon"), "check-circle"),
+                    "title": str(it.get("title") or "").strip(),
+                    "subtitle": str(it.get("subtitle") or "").strip(),
+                }
+                for it in scene["items"][:2]
+                if isinstance(it, dict)
+            ]
+
+    elif stype in ("icon_list", "bento_grid"):
+        raw_items = scene.get("items") if isinstance(scene.get("items"), list) else []
+        cleaned = []
+        for it in raw_items[:4]:
+            if not isinstance(it, dict):
+                continue
+            tone = str(it.get("tone") or "accent").lower()
+            if tone not in ("accent", "accent2", "neutral", "danger"):
+                tone = "accent"
+            entry: dict[str, Any] = {
+                "icon": _clean_icon(it.get("icon"), "check-circle"),
+                "title": str(it.get("title") or "").strip(),
+                "tone": tone,
+            }
+            if it.get("subtitle"):
+                entry["subtitle"] = str(it["subtitle"]).strip()
+            if it.get("value"):
+                entry["value"] = str(it["value"]).strip()
+            cleaned.append(entry)
+        out["items"] = cleaned
+
+    elif stype == "step_timeline":
+        raw_steps = scene.get("steps") if isinstance(scene.get("steps"), list) else []
+        out["steps"] = [
+            {
+                "icon": _clean_icon(st.get("icon"), "check-circle"),
+                "step": str(st.get("step") or f"Stap {i + 1}").strip(),
+                "title": str(st.get("title") or "").strip(),
+                "detail": str(st.get("detail") or "").strip(),
+            }
+            for i, st in enumerate(raw_steps[:4])
+            if isinstance(st, dict)
+        ]
+
+    elif stype == "comparison":
+        for side, default_icon, default_label in (
+            ("left", "alert-triangle", "Zonder aanpak"),
+            ("right", "badge-check", "Met ons"),
+        ):
+            sdata = scene.get(side) if isinstance(scene.get(side), dict) else {}
+            pts = sdata.get("points") if isinstance(sdata.get("points"), list) else []
+            out[side] = {
+                "label": str(sdata.get("label") or default_label).strip(),
+                "icon": _clean_icon(sdata.get("icon"), default_icon),
+                "points": [str(pt).strip() for pt in pts[:3] if str(pt).strip()],
+            }
+
+    elif stype == "cta_outro":
+        out["ctaLabel"] = str(scene.get("ctaLabel") or "Meer info").strip()
+        if scene.get("ctaSubtext"):
+            out["ctaSubtext"] = str(scene["ctaSubtext"]).strip()
+        out["icon"] = _clean_icon(scene.get("icon"), "handshake")
+
+    return out
+
+
+# ---- LLM calls -----------------------------------------------------------
+
+def _openai_json(system_prompt: str, user_prompt: str) -> dict:
+    api_key = env("OPENAI_API_KEY")
+    model = os.environ.get("OPENAI_MODEL") or "gpt-4.1"
+    url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/") + "/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "response_format": {"type": "json_object"},
+    }
+    resp = requests.post(url, headers=headers, json=body, timeout=120)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"OpenAI API error HTTP {resp.status_code}: {resp.text[:500]}")
+    data = resp.json()
+    content = data["choices"][0]["message"]["content"]
+    return json.loads(content)
+
+
+def _schema_instructions(brand: dict, has_photo: bool) -> str:
+    bg_hint = (
+        '"photo" (use sparingly on hero/cta or all scenes for rich site photography), "blueprint", or "beams"'
+        if has_photo
+        else '"blueprint" or "beams"'
+    )
+    return f"""You are a senior motion-graphics director creating crisp, high-converting Instagram Reels with clean iconographic scenes.
+
+Brand: {brand['name']} ({brand.get('handle', '')})
+Language: {brand.get('language', 'nl')}
+Tone: {brand.get('tone', '')}
+Audience: {brand.get('audience', '')}
+CTA footer: {brand.get('cta_footer', '')}
+Default CTA label: {brand.get('default_cta_label', 'Meer info')}
+
+Allowed scene types and fields:
+1. "hero_hook": {{ id, type, durationSec (3.0-4.0), background, icon, eyebrow, headline (max 5 words), subheadline (max 12 words) }}
+2. "stat_showcase": {{ id, type, durationSec (3.5-4.5), background, icon, eyebrow, headline (max 6 words), statTarget (number), statPrefix, statSuffix (e.g. "d", "%", "u"), statLabel (max 5 words), statProgress (10-100), items (0-2 mini cards: icon, title, subtitle) }}
+3. "icon_list": {{ id, type, durationSec (4.0-5.2), background, eyebrow, headline (max 5 words), items (3-4 items: icon, title max 4 words, subtitle max 7 words, tone "accent"|"accent2") }}
+4. "step_timeline": {{ id, type, durationSec (4.2-5.5), background, eyebrow, headline (max 5 words), steps (3-4 steps: icon, step "Stap 1", title max 4 words, detail max 7 words) }}
+5. "comparison": {{ id, type, durationSec (3.8-4.8), background, eyebrow, headline (max 5 words), left: {{ label, icon, points (2-3 short strings) }}, right: {{ label, icon, points (2-3 short strings) }} }}
+6. "bento_grid": {{ id, type, durationSec (3.8-4.8), background, eyebrow, headline (max 5 words), items (4 items: icon, value short, title max 3 words, subtitle max 5 words) }}
+7. "cta_outro": {{ id, type, durationSec (3.0-4.0), background, icon, headline (max 6 words), subheadline (max 11 words), ctaLabel, ctaSubtext }}
+
+Allowed background values: {bg_hint}.
+Allowed icon names (pick ONLY from this exact list):
+{", ".join(AVAILABLE_ICONS)}
+
+Rules:
+- Keep EVERY text string razor-short so it reads effortlessly at phone size with generous whitespace.
+- NO emojis in on-screen scene text. Minimal or zero emojis in caption.
+- Vary scene types across the Reel (never repeat the same scene type back-to-back).
+- Always open with "hero_hook" and close with "cta_outro".
+- Always return valid JSON only."""
+
+
+def generate_spec_from_prompt(
+    prompt: str,
+    brand_id: str = "constructief",
+    bg_image: str | None = None,
+    audio_file: str | None = None,
+    reel_id: str | None = None,
+    target_scenes: int = 5,
+) -> dict:
+    ensure_dirs()
+    brand = load_brand(brand_id)
+    rid = reel_id or f"reel-{uuid.uuid4().hex[:8]}"
+    staged_bg = _stage_asset(rid, bg_image, "bg") if bg_image else None
+    staged_audio = _stage_asset(rid, audio_file, "audio") if audio_file else None
+
+    sys_prompt = _schema_instructions(brand, has_photo=bool(staged_bg))
+    user_prompt = f"""Create a {target_scenes}-scene Instagram Reel plan (total ~18-24 seconds) for this request:
+
+{prompt}
+
+Return a JSON object with this exact top-level structure:
+{{
+  "title": "short internal title",
+  "caption": "Instagram caption in {brand.get('language', 'nl')} (2-4 crisp sentences + CTA pointing to link in bio)",
+  "hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+  "scenes": [ ... {target_scenes} scene objects ... ]
+}}"""
+
+    raw = _openai_json(sys_prompt, user_prompt)
+    raw_scenes = raw.get("scenes") or []
+    if not raw_scenes:
+        raise RuntimeError("LLM returned no scenes")
+
+    default_bg = "photo" if staged_bg else None
+    scenes = [normalize_scene(s, i, default_bg=default_bg) for i, s in enumerate(raw_scenes[:7])]
+    if staged_bg:
+        # Ensure hero and cta showcase the photography while keeping subtle variety
+        for i, s in enumerate(scenes):
+            if s["background"] not in ("photo", "blueprint", "beams"):
+                s["background"] = "photo"
+            if i == 0 or i == len(scenes) - 1:
+                s["background"] = "photo"
+
+    hashtags = [h if str(h).startswith("#") else f"#{h}" for h in (raw.get("hashtags") or brand.get("default_hashtags", []))]
+    caption = (raw.get("caption") or "").strip()
+    if hashtags and not any(tag in caption for tag in hashtags[:2]):
+        caption = f"{caption}\n\n{' '.join(hashtags[:8])}".strip()
+
+    spec: dict[str, Any] = {
+        "id": rid,
+        "title": str(raw.get("title") or prompt[:50]).strip(),
+        "prompt": prompt,
+        "fps": 30,
+        "width": 1080,
+        "height": 1920,
+        "brand": {
+            "id": brand["id"],
+            "name": brand["name"],
+            "handle": brand.get("handle", ""),
+            "website": brand.get("website", ""),
+            "cta_footer": brand.get("cta_footer", ""),
+            "language": brand.get("language", "nl"),
+            "palette": brand["palette"],
+            "default_cta_label": brand.get("default_cta_label", "Meer info"),
+        },
+        "caption": caption,
+        "hashtags": hashtags[:12],
+        "showSafeZones": False,
+        "scenes": scenes,
+        "created_at": iso(now_utc()),
+        "updated_at": iso(now_utc()),
+    }
+    if staged_bg:
+        spec["backgroundAsset"] = staged_bg
+    if staged_audio:
+        spec["audioAsset"] = staged_audio
+        spec["audioVolume"] = 0.9
+
+    save_spec(rid, spec)
+    return spec
+
+
+def redo_scene(reel_id: str, scene_index: int, instruction: str) -> dict:
+    spec = load_spec(reel_id)
+    scenes = spec.get("scenes", [])
+    if not (0 <= scene_index < len(scenes)):
+        raise IndexError(f"scene index {scene_index} out of range (0..{len(scenes) - 1})")
+    brand = load_brand(spec["brand"]["id"])
+    has_photo = bool(spec.get("backgroundAsset"))
+    sys_prompt = _schema_instructions(brand, has_photo=has_photo)
+
+    user_prompt = f"""You are revising ONE scene inside an existing Instagram Reel. Keep the rest of the Reel's tone and story coherent.
+
+Original reel prompt: {spec.get('prompt', '')}
+Full current scenes (for context):
+{json.dumps(scenes, indent=2, ensure_ascii=False)}
+
+TARGET SCENE TO REDO: index {scene_index} (scene #{scene_index + 1}, id="{scenes[scene_index].get('id')}")
+USER INSTRUCTION: {instruction}
+
+Return ONLY the replacement JSON object for this single scene (keeping id="{scenes[scene_index].get('id')}")."""
+
+    raw_scene = _openai_json(sys_prompt, user_prompt)
+    if "scene" in raw_scene and isinstance(raw_scene["scene"], dict):
+        raw_scene = raw_scene["scene"]
+    raw_scene["id"] = scenes[scene_index].get("id") or f"s{scene_index + 1}"
+    default_bg = "photo" if has_photo else None
+    new_scene = normalize_scene(raw_scene, scene_index, default_bg=default_bg)
+    scenes[scene_index] = new_scene
+    spec["scenes"] = scenes
+    save_spec(reel_id, spec, snapshot_note=f"before redo scene {scene_index + 1}: {instruction[:60]}")
+    return spec
+
+
+def update_scene_direct(reel_id: str, scene_index: int, patch: dict) -> dict:
+    spec = load_spec(reel_id)
+    scenes = spec.get("scenes", [])
+    if not (0 <= scene_index < len(scenes)):
+        raise IndexError(f"scene index {scene_index} out of range (0..{len(scenes) - 1})")
+    merged = dict(scenes[scene_index])
+    merged.update(patch)
+    merged["id"] = scenes[scene_index].get("id") or f"s{scene_index + 1}"
+    default_bg = "photo" if spec.get("backgroundAsset") else None
+    scenes[scene_index] = normalize_scene(merged, scene_index, default_bg=default_bg)
+    spec["scenes"] = scenes
+    save_spec(reel_id, spec, snapshot_note=f"before manual edit scene {scene_index + 1}")
+    return spec
+
+
+def redo_caption(reel_id: str, instruction: str = "") -> dict:
+    spec = load_spec(reel_id)
+    brand = load_brand(spec["brand"]["id"])
+    sys_prompt = f"""You write crisp Instagram Reel captions in {brand.get('language', 'nl')}.
+Tone: {brand.get('tone', '')}
+No clickable URLs (use "link in bio"). Return JSON: {{"caption": "...", "hashtags": ["#..."]}}."""
+    user_prompt = f"""Reel title: {spec.get('title')}
+Scenes summary: {json.dumps([{ 'type': s['type'], 'headline': s.get('headline'), 'subheadline': s.get('subheadline', '') } for s in spec['scenes']], ensure_ascii=False)}
+Current caption: {spec.get('caption', '')}
+Instruction: {instruction or 'Write a stronger hook and clear call to action.'}"""
+    raw = _openai_json(sys_prompt, user_prompt)
+    tags = [t if str(t).startswith("#") else f"#{t}" for t in (raw.get("hashtags") or spec.get("hashtags") or [])]
+    cap = (raw.get("caption") or "").strip()
+    if tags and not any(t in cap for t in tags[:2]):
+        cap = f"{cap}\n\n{' '.join(tags[:8])}".strip()
+    spec["caption"] = cap
+    spec["hashtags"] = tags[:12]
+    save_spec(reel_id, spec, snapshot_note="before caption redo")
+    return spec
+
+
+def set_background_asset(reel_id: str, image_path: str, apply_all: bool = False) -> dict:
+    spec = load_spec(reel_id)
+    rel = _stage_asset(reel_id, image_path, "bg")
+    spec["backgroundAsset"] = rel
+    if apply_all:
+        for s in spec.get("scenes", []):
+            s["background"] = "photo"
+    save_spec(reel_id, spec, snapshot_note="before background update")
+    return spec
+
+
+# ---- Rendering & QA contact sheet ---------------------------------------
+
+def _ensure_studio_ready():
+    if not (STUDIO_DIR / "node_modules").exists():
+        raise RuntimeError(
+            "studio/node_modules is missing. Run: npm --prefix studio install"
+        )
+
+
+def _generate_contact_sheet(mp4: Path, spec: dict, out_jpg: Path):
+    """Extract one representative frame per scene (at ~65% into each scene) into a clean grid."""
+    import math
+    from PIL import Image, ImageDraw, ImageFont
+
+    scenes = spec.get("scenes", [])
+    if not scenes:
+        return
+    tmp_dir = out_jpg.parent / ".frames"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    thumbs = []
+    t = 0.0
+    for i, s in enumerate(scenes):
+        dur = float(s.get("durationSec", 3.5))
+        sample_t = t + dur * 0.65
+        t += dur
+        f_png = tmp_dir / f"scene_{i + 1}.jpg"
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", f"{sample_t:.2f}", "-i", str(mp4),
+             "-frames:v", "1", "-q:v", "3", str(f_png)],
+            capture_output=True, check=False,
+        )
+        if f_png.exists():
+            thumbs.append((i + 1, s.get("type", ""), s.get("headline", ""), sample_t, f_png))
+
+    if not thumbs:
+        return
+    tw, th = 360, 640
+    cols = min(len(thumbs), 3)
+    rows = math.ceil(len(thumbs) / cols)
+    pad = 20
+    header_h = 46
+    canvas = Image.new(
+        "RGB",
+        (cols * tw + (cols + 1) * pad, rows * (th + header_h) + (rows + 1) * pad),
+        (12, 16, 22),
+    )
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
+    except Exception:
+        font = ImageFont.load_default()
+
+    for idx, (num, stype, head, ts, path) in enumerate(thumbs):
+        r = idx // cols
+        c = idx % cols
+        x = pad + c * (tw + pad)
+        y = pad + r * (th + header_h + pad)
+        label = f"#{num} {stype} ({ts:.1f}s)"
+        draw.text((x + 6, y + 10), label, fill=(229, 165, 75), font=font)
+        im = Image.open(path).convert("RGB").resize((tw, th), Image.LANCZOS)
+        canvas.paste(im, (x, y + header_h))
+    canvas.save(out_jpg, "JPEG", quality=88)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _mux_silent_audio_and_faststart(src_mp4: Path, dst_mp4: Path):
+    """Ensure every rendered Reel has IG-compliant AAC 48kHz stereo, closed GOP, bt709, faststart."""
+    info = ig_media.probe(src_mp4)
+    has_audio = ig_media._first(info, "audio") is not None
+    dur = float(info.get("format", {}).get("duration") or 0)
+
+    cmd = ["ffmpeg", "-y", "-i", str(src_mp4)]
+    if not has_audio:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+    cmd += ["-map", "0:v:0"]
+    if has_audio:
+        cmd += ["-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,apad"]
+    else:
+        cmd += ["-map", "1:a:0"]
+    cmd += [
+        "-t", f"{dur:.3f}",
+        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level", "4.1",
+        "-pix_fmt", "yuv420p",
+        "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-crf", "19", "-maxrate", "14M", "-bufsize", "28M",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", "-r", "30",
+        str(dst_mp4),
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"ffmpeg finalize failed:\n{p.stderr[-800:]}")
+
+
+def render_reel(reel_id: str, show_safe_zones: bool = False) -> dict:
+    _ensure_studio_ready()
+    spec = load_spec(reel_id)
+    render_spec = dict(spec)
+    render_spec["showSafeZones"] = show_safe_zones
+
+    rd = reel_dir(reel_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    props_file = rd / ".render-props.json"
+    atomic_write_json(props_file, {"spec": render_spec})
+
+    raw_mp4 = rd / (".raw-safezones.mp4" if show_safe_zones else ".raw-reel.mp4")
+    final_mp4 = safezone_mp4(reel_id) if show_safe_zones else output_mp4(reel_id)
+
+    cmd = [
+        "npx", "remotion", "render",
+        "src/index.ts", "InfographicReel",
+        str(raw_mp4),
+        f"--props={props_file}",
+        "--codec=h264",
+        "--pixel-format=yuv420p",
+        "--overwrite",
+    ]
+    log(f"rendering {reel_id} ({len(spec['scenes'])} scenes, safe_zones={show_safe_zones})...")
+    p = subprocess.run(cmd, cwd=str(STUDIO_DIR), capture_output=True, text=True)
+    props_file.unlink(missing_ok=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"Remotion render failed:\n{p.stdout[-800:]}\n{p.stderr[-1200:]}")
+
+    _mux_silent_audio_and_faststart(raw_mp4, final_mp4)
+    raw_mp4.unlink(missing_ok=True)
+
+    probe_stats = ig_media.validate(final_mp4, "REEL")
+    sheet = contact_sheet_path(reel_id)
+    if not show_safe_zones:
+        _generate_contact_sheet(final_mp4, spec, sheet)
+
+    return {
+        "reel_id": reel_id,
+        "mp4": str(final_mp4),
+        "contact_sheet": str(sheet) if sheet.exists() else None,
+        "stats": probe_stats,
+    }
+
+
+def approve_reel(
+    reel_id: str,
+    account: str | None = None,
+    mode: str = "draft",
+    date_str: str | None = None,
+    at: str | None = None,
+) -> str:
+    """Send a rendered Reel into the existing ig_jobs draft or scheduled queue."""
+    mp4 = output_mp4(reel_id)
+    if not mp4.exists():
+        raise FileNotFoundError(f"reel '{reel_id}' has not been rendered yet; run render-reel first")
+    spec = load_spec(reel_id)
+    caption = (spec.get("caption") or "").strip()
+
+    cmd = [
+        sys.executable, str(PROJECT / "scripts" / "ig_jobs.py"),
+        "submit", str(mp4), "reel", "--caption", caption,
+    ]
+    if account:
+        cmd += ["--account", account]
+    if mode == "draft":
+        cmd += ["--draft"]
+    elif mode == "now":
+        cmd += ["--now"]
+    elif mode == "at":
+        if not at:
+            raise ValueError("pass --at HH:MM when scheduling")
+        if date_str:
+            cmd += ["--date", date_str]
+        cmd += ["--at", at]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"submit failed:\n{p.stderr}\n{p.stdout}")
+    return (p.stdout + p.stderr).strip()
+
+
+# ---- CLI -----------------------------------------------------------------
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Prompt-to-Reel generator and editor")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("create", help="create a Reel from a detailed prompt")
+    c.add_argument("prompt")
+    c.add_argument("--brand", default="constructief")
+    c.add_argument("--bg", help="optional background image path")
+    c.add_argument("--audio", help="optional audio/voiceover/music path")
+    c.add_argument("--scenes", type=int, default=5)
+    c.add_argument("--id", help="custom reel id")
+    c.add_argument("--no-render", action="store_true")
+
+    r = sub.add_parser("render", help="render an existing reel spec to MP4")
+    r.add_argument("reel_id")
+    r.add_argument("--safe-zones", action="store_true")
+
+    rs = sub.add_parser("redo-scene", help="regenerate one scene (1-based index)")
+    rs.add_argument("reel_id")
+    rs.add_argument("scene_number", type=int, help="1-based scene number")
+    rs.add_argument("instruction")
+    rs.add_argument("--no-render", action="store_true")
+
+    rc = sub.add_parser("redo-caption", help="regenerate only the caption")
+    rc.add_argument("reel_id")
+    rc.add_argument("instruction", nargs="?", default="")
+
+    u = sub.add_parser("undo", help="revert last edit/redo")
+    u.add_argument("reel_id")
+    u.add_argument("--no-render", action="store_true")
+
+    ap = sub.add_parser("approve", help="send rendered Reel to ig_jobs draft/queue")
+    ap.add_argument("reel_id")
+    ap.add_argument("--account")
+    ap.add_argument("--draft", action="store_true")
+    ap.add_argument("--now", action="store_true")
+    ap.add_argument("--date")
+    ap.add_argument("--at")
+
+    ls = sub.add_parser("list", help="list all generated reels")
+
+    args = p.parse_args(argv)
+
+    if args.cmd == "create":
+        spec = generate_spec_from_prompt(
+            args.prompt, brand_id=args.brand, bg_image=args.bg,
+            audio_file=args.audio, reel_id=args.id, target_scenes=args.scenes,
+        )
+        log(f"created reel {spec['id']} ({len(spec['scenes'])} scenes): {spec['title']}")
+        log(f"spec: {spec_path(spec['id'])}")
+        if not args.no_render:
+            res = render_reel(spec["id"])
+            log(f"rendered: {res['mp4']} ({res['stats']['bytes'] / 1e6:.2f} MB, {res['stats']['duration']:.1f}s)")
+            if res["contact_sheet"]:
+                log(f"contact sheet: {res['contact_sheet']}")
+        log(f"preview in browser: ./ig preview {spec['id']}")
+
+    elif args.cmd == "render":
+        res = render_reel(args.reel_id, show_safe_zones=args.safe_zones)
+        log(f"rendered: {res['mp4']} ({res['stats']['bytes'] / 1e6:.2f} MB, {res['stats']['duration']:.1f}s)")
+        if res["contact_sheet"]:
+            log(f"contact sheet: {res['contact_sheet']}")
+
+    elif args.cmd == "redo-scene":
+        idx = args.scene_number - 1
+        spec = redo_scene(args.reel_id, idx, args.instruction)
+        log(f"updated scene {args.scene_number} in {args.reel_id}")
+        if not args.no_render:
+            res = render_reel(args.reel_id)
+            log(f"re-rendered: {res['mp4']}")
+
+    elif args.cmd == "redo-caption":
+        spec = redo_caption(args.reel_id, args.instruction)
+        log("updated caption:\n" + spec["caption"])
+
+    elif args.cmd == "undo":
+        undo_spec(args.reel_id)
+        log(f"reverted {args.reel_id} to previous version")
+        if not args.no_render:
+            res = render_reel(args.reel_id)
+            log(f"re-rendered: {res['mp4']}")
+
+    elif args.cmd == "approve":
+        mode = "now" if args.now else ("at" if args.at else "draft")
+        out = approve_reel(args.reel_id, account=args.account, mode=mode,
+                           date_str=args.date, at=args.at)
+        log(out)
+
+    elif args.cmd == "list":
+        items = list_reels()
+        if not items:
+            print("no reels yet — run: ./ig create-reel \"your prompt\"")
+            return
+        print(f"{'id':18} {'scenes':6} {'dur':6} {'mp4':5} title")
+        for it in items:
+            mark = "yes" if it["rendered"] else "no"
+            print(f"{it['id']:18} {it['scene_count']:<6} {it['duration_sec']:<6} {mark:5} {it['title']}")
+
+
+if __name__ == "__main__":
+    main()

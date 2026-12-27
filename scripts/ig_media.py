@@ -100,8 +100,41 @@ def validate(path, fmt):
     br = int(fmtinfo.get("bit_rate") or 0)
     if br > 25_000_000:
         raise ValueError("video bitrate over 25 Mbps")
+    aus = _first(info, "audio")
+    audio_info = None
+    if aus:
+        acodec = aus.get("codec_name")
+        sr = int(aus.get("sample_rate") or 0)
+        ch = int(aus.get("channels") or 0)
+        if acodec != "aac":
+            raise ValueError(f"audio codec {acodec}; need aac")
+        if sr > 48000:
+            raise ValueError(f"audio sample rate {sr} Hz over 48000 Hz")
+        if ch > 2:
+            raise ValueError(f"audio channels {ch}; need mono or stereo")
+        audio_info = {"codec": acodec, "sample_rate": sr, "channels": ch}
     return {"width": w, "height": h, "duration": dur, "fps": fps,
-            "bytes": size, "codec": codec}
+            "bytes": size, "codec": codec, "audio": audio_info}
+
+
+def _to_srgb(img):
+    """Convert embedded ICC profiles (e.g. Display P3 / Adobe RGB / CMYK) to sRGB."""
+    import io
+    from PIL import ImageCms
+
+    icc = img.info.get("icc_profile")
+    if icc:
+        try:
+            src_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            dst_profile = ImageCms.createProfile("sRGB")
+            mode = "RGBA" if img.mode in ("RGBA", "LA") else "RGB"
+            img = ImageCms.profileToProfile(
+                img, src_profile, dst_profile, outputMode=mode
+            )
+            return img
+        except Exception:
+            pass
+    return img
 
 
 def normalize_image(src, dst, fmt):
@@ -111,6 +144,7 @@ def normalize_image(src, dst, fmt):
     dst.parent.mkdir(parents=True, exist_ok=True)
     img = Image.open(src)
     img = ImageOps.exif_transpose(img)
+    img = _to_srgb(img)
 
     if img.mode in ("RGBA", "LA", "P"):
         img = img.convert("RGBA")
@@ -141,7 +175,15 @@ def normalize_image(src, dst, fmt):
     img.save(dst, "JPEG", quality=90)
 
 
-def normalize_video(src, dst, fmt):
+def normalize_video(src, dst, fmt, fit_mode="auto"):
+    """Normalize a video to Instagram 9:16 specs.
+
+    fit_mode:
+      - "auto": blur-pad landscape/wide videos (>1.0 aspect) to avoid chopping
+                off text/infographics; cover-crop near-vertical videos.
+      - "fit":  always fit inside 1080x1920 over a blurred background copy.
+      - "crop": cover-crop to fill 1080x1920.
+    """
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     info = probe(src)
@@ -152,28 +194,48 @@ def normalize_video(src, dst, fmt):
         raise ValueError(f"video is {dur:.0f}s, longer than 15min")
     if fmt == "STORY_VIDEO" and dur > 60:
         raise ValueError(f"video is {dur:.0f}s, longer than 60s")
+    vs = _first(info, "video")
+    if not vs:
+        raise ValueError("no video stream found")
+    w, h = int(vs["width"]), int(vs["height"])
+    ratio = w / h if h else 9 / 16
+    use_fit = fit_mode == "fit" or (fit_mode == "auto" and ratio > 1.0)
     has_audio = _first(info, "audio") is not None
 
-    # 9:16 cover-crop at 1080x1920, 30 fps, H.264 + AAC (or silent), faststart.
-    vf = ("scale=1080:1920:force_original_aspect_ratio=increase,"
-          "crop=1080:1920,fps=30")
+    # 9:16 at 1080x1920, 30 fps, H.264 closed GOP + BT.709, AAC 48kHz, faststart.
     cmd = ["ffmpeg", "-y", "-i", str(src)]
     if not has_audio:
         # Meta's Reel spec lists an AAC audio track; give silent videos one.
         cmd += ["-f", "lavfi", "-i",
                 "anullsrc=channel_layout=stereo:sample_rate=48000"]
-    cmd += ["-map", "0:v:0"]
+
+    if use_fit:
+        fc = (
+            "[0:v:0]split=2[bg][fg];"
+            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,boxblur=24:6,fps=30[bg2];"
+            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease,fps=30[fg2];"
+            "[bg2][fg2]overlay=(W-w)/2:(H-h)/2,setsar=1[vout]"
+        )
+        cmd += ["-filter_complex", fc, "-map", "[vout]"]
+    else:
+        vf = ("scale=1080:1920:force_original_aspect_ratio=increase,"
+              "crop=1080:1920,setsar=1,fps=30")
+        cmd += ["-map", "0:v:0", "-vf", vf]
+
     if has_audio:
-        cmd += ["-map", "0:a:0"]
+        cmd += ["-map", "0:a:0", "-af", "apad"]
     else:
         cmd += ["-map", "1:a:0"]
     cmd += [
-        "-vf", vf,
-        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high",
+        "-t", f"{dur:.3f}",
+        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level", "4.1",
         "-pix_fmt", "yuv420p",
-        "-b:v", "8M", "-maxrate", "25M", "-bufsize", "50M",
-        "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
-        "-movflags", "+faststart", "-r", "30", "-shortest", str(dst),
+        "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-crf", "18", "-maxrate", "16M", "-bufsize", "32M",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", "-r", "30", str(dst),
     ]
     _run(cmd)
 

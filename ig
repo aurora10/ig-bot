@@ -14,6 +14,14 @@ case "$cmd" in
   check|token)          exec "$PY" scripts/ig_api.py "$cmd" "$@" ;;
   submit|drafts|publish-draft|list|cancel|report|add-account|accounts|host-check|ingest)
                         exec "$PY" scripts/ig_jobs.py "$cmd" "$@" ;;
+  create-reel)          exec "$PY" scripts/ig_reel.py create "$@" ;;
+  render-reel)          exec "$PY" scripts/ig_reel.py render "$@" ;;
+  redo-scene)           exec "$PY" scripts/ig_reel.py redo-scene "$@" ;;
+  redo-caption)         exec "$PY" scripts/ig_reel.py redo-caption "$@" ;;
+  undo-reel)            exec "$PY" scripts/ig_reel.py undo "$@" ;;
+  approve-reel)         exec "$PY" scripts/ig_reel.py approve "$@" ;;
+  reels)                exec "$PY" scripts/ig_reel.py list "$@" ;;
+  preview)              exec "$PY" scripts/ig_preview.py "$@" ;;
   worker)               exec "$PY" scripts/ig_worker.py "$@" ;;
   push)                 exec "$PY" scripts/ig_push.py "$@" ;;
   verify)               exec bash verify.sh ;;
@@ -21,6 +29,17 @@ case "$cmd" in
     cat <<'EOF'
 usage: ./ig <command> [args]
 
+Reel Studio (prompt -> animated iconographic Reel -> preview -> redo):
+  create-reel "PROMPT" [--brand constructief] [--bg FILE] [--scenes 5]
+  reels                                         list generated Reels
+  preview [REEL_ID] [--port 8765]               open preview & redo web UI
+  redo-scene REEL_ID NUM "INSTRUCTION"          redo one scene (1-based) & re-render
+  redo-caption REEL_ID ["INSTRUCTION"]          regenerate caption only
+  render-reel REEL_ID [--safe-zones]            render MP4 + contact sheet
+  undo-reel REEL_ID                             revert last edit/redo
+  approve-reel REEL_ID [--draft|--now|--at HH:MM] [--account NAME]
+
+Publisher:
   check                          verify token, permissions, account, quota
   token <short-user-token>       mint a long-lived Page token (--page-id, --account)
   add-account NAME --ig-user-id ID --page-id ID --token TOKEN --timezone TZ

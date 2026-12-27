@@ -12,7 +12,14 @@ failed/
 media/
 logs/
 reports/
+reels/
 run.lock
+ingest.lock
+
+# Remotion Studio
+studio/node_modules/
+studio/out/
+studio/.remotion/
 
 # Media files
 *.mp4

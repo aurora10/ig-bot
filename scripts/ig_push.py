@@ -111,20 +111,24 @@ def main(argv=None):
     if caption:
         lines.append(caption)
     sidecar = "\n".join(lines) + ("\n" if lines else "")
-    sidecar_name = src.stem + ".txt"
+    sidecar_name = src.name + ".txt"
+    tmp_media = f"{inbox}/.{src.name}.part"
+    tmp_sidecar = f"{inbox}/.{sidecar_name}.part"
+    final_media = f"{inbox}/{src.name}"
+    final_sidecar = f"{inbox}/{sidecar_name}"
 
     log(f"pushing {src.name} ({kind}) to {host}:{inbox}")
     _ssh(host, key, port, f"mkdir -p {shlex.quote(inbox)}", dry=args.dry_run)
 
     with src.open("rb") as fh:
         rc = _ssh(host, key, port,
-                  f"cat > {shlex.quote(inbox + '/' + src.name)}",
+                  f"cat > {shlex.quote(tmp_media)} && mv {shlex.quote(tmp_media)} {shlex.quote(final_media)}",
                   stdin=fh, dry=args.dry_run)
     if rc != 0:
         die(f"upload failed (ssh exit {rc})")
 
     rc = _ssh(host, key, port,
-              f"cat > {shlex.quote(inbox + '/' + sidecar_name)}",
+              f"cat > {shlex.quote(tmp_sidecar)} && mv {shlex.quote(tmp_sidecar)} {shlex.quote(final_sidecar)}",
               data=sidecar.encode("utf-8"), dry=args.dry_run)
     if rc != 0:
         die(f"caption upload failed (ssh exit {rc})")

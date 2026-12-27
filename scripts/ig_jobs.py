@@ -12,13 +12,13 @@ from pathlib import Path
 
 from ig_common import (
     accounts_path, atomic_write_json, die, dirs, ensure_dirs, get_account, iso,
-    load_accounts, log, now_utc, parse_iso, read_json, resolve_publish_at,
-    save_accounts,
+    load_accounts, log, now_utc, parse_iso, read_json, rel_media_path,
+    resolve_publish_at, save_accounts,
 )
 from ig_store import list_jobs, load_job, new_job_id, save_job, transition
 import ig_media
 
-HASHTAG_RE = re.compile(r"#\w+")
+HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
 MENTION_RE = re.compile(r"@[\w.]+")
 MAX_CAPTION = 2200
 MAX_HASHTAGS = 30
@@ -120,7 +120,7 @@ def cmd_submit(args):
         "job_id": job_id,
         "account": acct_name,
         "format": fmt,
-        "media_file": str(dst),
+        "media_file": rel_media_path(dst),
         "caption": caption,
         "publish_at_local": local_txt,
         "timezone": tz,
@@ -181,8 +181,8 @@ def cmd_publish_draft(args):
     job["timezone"] = tz
     job["status"] = "validated"
     job["updated_at"] = iso(now_utc())
-    p.unlink()
     save_job(job)
+    p.unlink()
     local_dt = publish_at.astimezone(ZoneInfo(tz))
     log(f"scheduled {job['job_id']}  {local_dt.strftime('%Y-%m-%d %H:%M')} {tz} "
         f"({iso(publish_at)} UTC)")
@@ -203,13 +203,26 @@ def cmd_list(args):
 
 
 def cmd_cancel(args):
-    job = load_job(args.job_id)
-    if not job:
-        die(f"no job {args.job_id}")
-    if job["status"] == "published":
-        die("already published; delete it in the Instagram app instead")
-    transition(job, "cancelled", error="cancelled by user")
-    log(f"cancelled {args.job_id}")
+    from filelock import FileLock, Timeout
+
+    ensure_dirs()
+    lock = FileLock(str(dirs()["root"] / "run.lock"))
+    try:
+        lock.acquire(timeout=10)
+    except Timeout:
+        die("worker is busy holding run.lock; retry cancel in a moment")
+    try:
+        job = load_job(args.job_id)
+        if not job:
+            die(f"no job {args.job_id}")
+        if job["status"] == "published":
+            die("already published; delete it in the Instagram app instead")
+        if job["status"] == "publishing":
+            die("job is currently mid-publish; wait for worker to finish or reconcile")
+        transition(job, "cancelled", error="cancelled by user")
+        log(f"cancelled {args.job_id}")
+    finally:
+        lock.release()
 
 
 def cmd_report(args):
@@ -258,8 +271,6 @@ def cmd_report(args):
     for j in done[:20]:
         print(f"{j['job_id']}  media_id={j.get('media_id')}  "
               f"{j.get('permalink') or ''}")
-    if not args.no_api and done:
-        pass
 
 
 def _read_accounts_lenient():
@@ -387,7 +398,7 @@ def _taken_slots(account):
 
 def _next_slot(acct, taken, now):
     zone = ZoneInfo(acct["timezone"])
-    day = datetime.now(zone).date() + timedelta(days=1)
+    day = now.astimezone(zone).date() + timedelta(days=1)
     while True:
         local = datetime(day.year, day.month, day.day,
                          INGEST_SLOT_HOUR, INGEST_SLOT_MINUTE, tzinfo=zone)
@@ -434,7 +445,8 @@ def ingest_inbox():
         count = 0
         for media in media_files:
             kind = _media_kind(media)
-            txt = media.with_suffix(".txt")
+            exact_txt = media.with_name(media.name + ".txt")
+            txt = exact_txt if exact_txt.exists() else media.with_suffix(".txt")
             is_story_name = media.stem.lower().endswith("-story")
             fmt = "REEL" if kind == "video" else "FEED_IMAGE"
             caption = ""
@@ -493,7 +505,7 @@ def ingest_inbox():
                 "job_id": job_id,
                 "account": acct_name,
                 "format": fmt,
-                "media_file": str(dst),
+                "media_file": rel_media_path(dst),
                 "caption": caption,
                 "publish_at_local": slot_label,
                 "timezone": acct["timezone"],

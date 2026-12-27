@@ -18,6 +18,9 @@ reports
 data
 run.lock
 ingest.lock
+studio
+reels
+brands
 *.mp4
 *.mov
 *.jpg

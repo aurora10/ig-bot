@@ -7,6 +7,7 @@ read from the project root.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -20,9 +21,35 @@ PROJECT = SCRIPTS.parent
 # Load the real .env from the project root, never from IG_HOME.
 load_dotenv(PROJECT / ".env")
 
-GRAPH_VERSION = os.environ.get("IG_GRAPH_VERSION", "v26.0")
+GRAPH_VERSION = os.environ.get("IG_GRAPH_VERSION", "v27.0")
 GRAPH_BASE = os.environ.get("IG_GRAPH_BASE_URL", "https://graph.facebook.com").rstrip("/")
 RUPLOAD_BASE = os.environ.get("IG_RUPLOAD_BASE_URL", "https://rupload.facebook.com").rstrip("/")
+
+_TOKEN_URL_RE = re.compile(r"(access_token=)[^&\s'\"]+", re.I)
+_BEARER_RE = re.compile(r"(Bearer\s+|OAuth\s+)[A-Za-z0-9._\-]+", re.I)
+
+
+def redact_secrets(text: str) -> str:
+    s = str(text)
+    s = _TOKEN_URL_RE.sub(r"\1[REDACTED]", s)
+    s = _BEARER_RE.sub(r"\1[REDACTED]", s)
+    return s
+
+
+def resolve_media_path(media_file: str) -> Path:
+    p = Path(media_file)
+    if p.is_absolute():
+        return p
+    return data_root() / p
+
+
+def rel_media_path(path: Path) -> str:
+    p = Path(path).resolve()
+    root = data_root().resolve()
+    try:
+        return str(p.relative_to(root))
+    except ValueError:
+        return str(p)
 
 
 def data_root() -> Path:
@@ -103,6 +130,7 @@ def dirs() -> dict:
         "media": root / "media",
         "logs": root / "logs",
         "reports": root / "reports",
+        "reels": root / "reels",
     }
 
 

@@ -14,6 +14,7 @@ import requests
 from ig_common import (
     GRAPH_BASE, GRAPH_VERSION, RUPLOAD_BASE,
     env, die, log, load_accounts, save_accounts, atomic_write_json,
+    redact_secrets,
 )
 from ig_common import accounts_path, get_account
 
@@ -87,15 +88,16 @@ class Client:
     def request(self, method, url, params=None, data=None, json_body=None,
                 headers=None, timeout=None, auth_param=False):
         params = dict(params or {})
+        hdrs = dict(headers or {})
         if auth_param and self.token:
-            params.setdefault("access_token", self.token)
+            hdrs.setdefault("Authorization", f"Bearer {self.token}")
         try:
             resp = self.session.request(
                 method, url, params=params, data=data, json=json_body,
-                headers=dict(headers or {}), timeout=timeout or self.timeout,
+                headers=hdrs, timeout=timeout or self.timeout,
             )
         except requests.RequestException as e:
-            raise ApiError(f"network error: {e}", network=True) from e
+            raise ApiError(f"network error: {redact_secrets(e)}", network=True) from e
         if resp.status_code >= 400:
             raise _error_from_response(resp)
         try:
@@ -109,7 +111,7 @@ class Client:
 def debug_token(token, app_token):
     c = Client(token=app_token)
     return c.request("GET", graph_url("debug_token"),
-                     params={"input_token": token, "access_token": app_token})
+                     params={"input_token": token}, auth_param=True)
 
 
 def get_ig_user(account):
@@ -172,14 +174,20 @@ def upload_video(account, container, file_path):
         "offset": "0",
         "file_size": str(size),
     }
+    c = Client(account["access_token"])
     try:
         with open(file_path, "rb") as fh:
-            resp = requests.post(url, headers=headers, data=fh, timeout=600)
+            resp = c.session.post(url, headers=headers, data=fh, timeout=600)
     except requests.RequestException as e:
-        raise ApiError(f"network error during video upload: {e}", network=True) from e
+        raise ApiError(f"network error during video upload: {redact_secrets(e)}",
+                       network=True) from e
     if resp.status_code >= 400:
         raise _error_from_response(resp)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise ApiError(f"video upload returned non-JSON (HTTP {resp.status_code}): "
+                       f"{resp.text[:300]}", http_status=resp.status_code) from e
     if not data.get("success"):
         msg = data.get("debug_info", {}).get("message") or str(data)
         raise ApiError(f"video upload failed: {msg}", raw=data)
@@ -262,8 +270,9 @@ def cmd_check(args):
                 missing = REQUIRED_SCOPES - scopes
                 print(f"token valid: {info.get('is_valid')}   expires: "
                       f"{_fmt_expiry(info.get('expires_at'))}")
-                if scopes:
-                    print(f"missing permissions: {sorted(missing) or 'none'}")
+                print(f"missing permissions: {sorted(missing) or 'none'}")
+                if missing:
+                    ok = False
             try:
                 u = get_ig_user(acct)
             except ApiError:

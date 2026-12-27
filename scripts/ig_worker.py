@@ -13,6 +13,7 @@ from filelock import FileLock, Timeout
 
 from ig_common import (
     die, dirs, ensure_dirs, iso, load_accounts, log, now_utc, parse_iso,
+    resolve_media_path,
 )
 from ig_store import due_jobs, list_jobs, save_job, transition
 from ig_jobs import ingest_inbox
@@ -56,12 +57,18 @@ def recover_media_id(job, acct):
     if not acct:
         return "unknown"
     try:
-        data = ig_api.recent_media(acct, limit=5)
+        data = ig_api.recent_media(acct, limit=10)
     except Exception:
         return "unknown"
-    now = now_utc()
+    expected_types = {"REEL": {"REELS", "VIDEO"}, "FEED_IMAGE": {"IMAGE"},
+                      "STORY_PHOTO": {"IMAGE"}, "STORY_VIDEO": {"VIDEO"}}.get(
+                          job.get("format"), set())
+    anchor_str = job.get("publish_started_at")
+    anchor = parse_iso(anchor_str) if anchor_str else now_utc()
     best = None
     for m in data.get("data", []):
+        if expected_types and m.get("media_type") and m.get("media_type") not in expected_types:
+            continue
         ts = m.get("timestamp")
         if not ts:
             continue
@@ -69,9 +76,11 @@ def recover_media_id(job, acct):
             t = parse_iso(ts)
         except Exception:
             continue
-        if now - t <= timedelta(minutes=10):
-            if best is None or t > best[2]:
-                best = (m.get("id"), m.get("permalink"), t)
+        delta = (t - anchor).total_seconds()
+        if -120 <= delta <= 180:
+            score = abs(delta)
+            if best is None or score < best[2]:
+                best = (m.get("id"), m.get("permalink"), score)
     if best:
         if best[1]:
             job["permalink"] = best[1]
@@ -104,14 +113,20 @@ def attempt_publish(job, acct):
                 caption=job.get("caption") or None,
                 share_to_feed=(fmt == "REEL"),
             )
-            ig_api.upload_video(acct, container, job["media_file"])
+            # Persist container_id BEFORE uploading so a crash/timeout never orphans it.
             job["container_id"] = container["id"]
             job["container_uri"] = container.get("uri")
+            job["uploaded"] = False
+            save_job(job)
+            ig_api.upload_video(acct, container, str(resolve_media_path(job["media_file"])))
+            job["uploaded"] = True
             transition(job, "container_ready")
         else:
             if not job.get("image_url"):
                 key = f"ig/{job['job_id']}.jpg"
-                job["image_url"] = ig_host.upload_image(job["media_file"], key)
+                job["image_url"] = ig_host.upload_image(
+                    str(resolve_media_path(job["media_file"])), key
+                )
                 job["image_key"] = key
                 save_job(job)
             cid = ig_api.create_image_container(
@@ -121,6 +136,15 @@ def attempt_publish(job, acct):
             )
             job["container_id"] = cid
             transition(job, "container_ready")
+    elif fmt in ig_media.VIDEO_FORMATS and job.get("uploaded") is False:
+        # Container was created before a failed upload; retry uploading to the same container.
+        ig_api.upload_video(
+            acct,
+            {"id": job["container_id"], "uri": job.get("container_uri")},
+            str(resolve_media_path(job["media_file"])),
+        )
+        job["uploaded"] = True
+        transition(job, "container_ready")
 
     code, data = poll_until_ready(acct, job["container_id"])
     if code == "ERROR":
@@ -139,7 +163,7 @@ def attempt_publish(job, acct):
     if guard != "FINISHED":
         raise RetryableError(f"container state changed to {guard} before publish")
 
-    transition(job, "publishing")
+    transition(job, "publishing", publish_started_at=iso(now_utc()))
     try:
         mid = ig_api.publish(acct, job["container_id"])
     except ig_api.ApiError as e:
@@ -151,7 +175,9 @@ def attempt_publish(job, acct):
         if after == "PUBLISHED":
             finish_published(job, acct)
             return
-        raise RetryableError(f"publish uncertain: {e}") from e
+        if e.retryable() or after is None:
+            raise RetryableError(f"publish uncertain: {e}") from e
+        raise PermanentError(f"publish rejected: {e}") from e
     finish_published(job, acct, media_id=mid)
 
 
@@ -160,6 +186,7 @@ def handle_error(job, e):
     if isinstance(e, ExpiredError):
         job["container_id"] = None
         job["container_uri"] = None
+        job["uploaded"] = None
         retryable = True
     elif isinstance(e, ig_api.ApiError):
         retryable = e.retryable()
@@ -206,6 +233,7 @@ def reconcile(accounts):
         elif code == "EXPIRED":
             job["container_id"] = None
             job["container_uri"] = None
+            job["uploaded"] = None
             job["status"] = "validated"
             save_job(job)
             log(f"reconcile {job['job_id']}: container expired, will recreate")
