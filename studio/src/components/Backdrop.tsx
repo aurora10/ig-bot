@@ -1,6 +1,17 @@
 import React from "react";
-import { AbsoluteFill, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
+import {
+  AbsoluteFill,
+  Img,
+  OffthreadVideo,
+  interpolate,
+  staticFile,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
 import { BackgroundMode, BrandPalette } from "../types";
+
+const isVideoAsset = (src?: string) =>
+  Boolean(src && /\.(mp4|mov|m4v|webm)(\?|$)/i.test(src));
 
 export const SAFE_ZONE = {
   top: 190,
@@ -48,7 +59,7 @@ export const Backdrop: React.FC<{
 
   return (
     <AbsoluteFill style={{ backgroundColor: palette.bg, overflow: "hidden" }}>
-      {mode === "photo" && asset ? (
+      {(mode === "photo" || mode === "video") && asset ? (
         <>
           <AbsoluteFill
             style={{
@@ -56,15 +67,28 @@ export const Backdrop: React.FC<{
               transformOrigin: "center center",
             }}
           >
-            <Img
-              src={resolveSrc(asset)}
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                filter: "saturate(0.85) contrast(1.06)",
-              }}
-            />
+            {mode === "video" || isVideoAsset(asset) ? (
+              <OffthreadVideo
+                src={resolveSrc(asset)}
+                muted
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  filter: "saturate(0.86) contrast(1.06)",
+                }}
+              />
+            ) : (
+              <Img
+                src={resolveSrc(asset)}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  filter: "saturate(0.85) contrast(1.06)",
+                }}
+              />
+            )}
           </AbsoluteFill>
           {/* Editorial dark slate scrim for ultra-crisp infographic legibility */}
           <AbsoluteFill

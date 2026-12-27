@@ -1,0 +1,1656 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>IG Reel Studio</title>
+<style>
+  :root {
+    --bg: #090d12;
+    --surface: #111720;
+    --surface-2: #18212d;
+    --surface-3: #1f2a38;
+    --border: rgba(244,239,230,0.11);
+    --border-strong: rgba(244,239,230,0.22);
+    --text: #f4efe6;
+    --muted: #93a2b4;
+    --accent: #e5a54b;
+    --accent-soft: rgba(229,165,75,0.14);
+    --teal: #5bb4b6;
+    --teal-soft: rgba(91,180,182,0.14);
+    --danger: #e06c65;
+    --danger-soft: rgba(224,108,101,0.14);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.48;
+    min-height: 100vh;
+  }
+
+  /* ---- Top Nav / Stepper ---- */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 24px;
+    background: rgba(11,15,21,0.92);
+    backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 11px; height: 11px;
+    background: var(--accent);
+    transform: rotate(45deg);
+    border-radius: 2px;
+  }
+  .stepper {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface);
+    padding: 4px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .step-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 7px 14px;
+    border-radius: 99px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    transition: 0.15s;
+  }
+  .step-btn:hover { color: var(--text); }
+  .step-btn.active {
+    background: var(--surface-3);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .step-num {
+    width: 18px; height: 18px;
+    border-radius: 99px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    background: rgba(244,239,230,0.1);
+    color: var(--muted);
+  }
+  .step-btn.active .step-num { background: var(--accent); color: #11161c; }
+
+  .nav-right { display: flex; gap: 8px; }
+
+  /* ---- Common Controls ---- */
+  button, .btn {
+    cursor: pointer;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 9px 15px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    transition: 0.15s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    text-decoration: none;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-3); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    color: #10151b;
+    border-color: var(--accent);
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+  button.teal { background: var(--teal); color: #0c1417; border-color: var(--teal); }
+  button.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
+  button.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+  button.sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+
+  input, select, textarea {
+    width: 100%;
+    background: #0b1016;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-family: inherit;
+    font-size: 13.5px;
+    transition: 0.15s;
+  }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+  textarea { resize: vertical; }
+  label.lbl {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+
+  /* ---- Container & Views ---- */
+  main { max-width: 1420px; margin: 0 auto; padding: 24px; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 18px;
+  }
+  .card-title {
+    margin: 0 0 14px 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .hero-heading {
+    margin: 0 0 6px 0;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+  }
+  .hero-sub {
+    margin: 0 0 22px 0;
+    color: var(--muted);
+    font-size: 14.5px;
+  }
+
+  /* ---- Toast / Banner ---- */
+  #toast {
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    z-index: 90;
+    max-width: 420px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    display: none;
+    font-size: 13px;
+  }
+  #toast.show { display: block; }
+  #toast.err { border-color: var(--danger); background: #261414; color: #f7b6b2; }
+  #toast.ok { border-color: var(--teal); background: #102426; color: #9ce6e8; }
+  #toast.warn { border-color: var(--accent); background: #261f12; color: #f6cd8c; }
+
+  /* ---- Step 1: Brief & Upload ---- */
+  .brief-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 0.9fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 960px) { .brief-grid { grid-template-columns: 1fr; } }
+
+  .prompt-area {
+    min-height: 190px;
+    font-size: 15px;
+    line-height: 1.55;
+    padding: 14px 16px;
+  }
+  .starter-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chip {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 6px 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .chip.selected {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .opts-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .dropzone {
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 12px;
+    padding: 24px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: 0.15s;
+    background: rgba(255,255,255,0.015);
+  }
+  .dropzone:hover, .dropzone.drag {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .asset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .asset-tile {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid var(--border);
+    background: #0a0e13;
+    cursor: pointer;
+    aspect-ratio: 1;
+    transition: 0.15s;
+  }
+  .asset-tile.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .asset-tile img, .asset-tile video {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .asset-badge {
+    position: absolute; top: 6px; left: 6px;
+    background: rgba(0,0,0,0.72);
+    color: var(--text);
+    font-size: 9.5px; font-weight: 700;
+    padding: 2px 6px; border-radius: 5px;
+    text-transform: uppercase;
+  }
+  .asset-del {
+    position: absolute; top: 5px; right: 5px;
+    width: 22px; height: 22px; padding: 0;
+    border-radius: 99px;
+    background: rgba(0,0,0,0.75);
+    border: 1px solid rgba(255,255,255,0.2);
+    color: #fff; font-size: 12px;
+  }
+  .asset-name {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    padding: 4px 6px;
+    font-size: 10px;
+    background: linear-gradient(transparent, rgba(0,0,0,0.85));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .inbox-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* ---- Step 2: Clarifying Questions ---- */
+  .qa-wrap { max-width: 820px; margin: 0 auto; }
+  .summary-box {
+    background: var(--teal-soft);
+    border: 1px solid rgba(91,180,182,0.4);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+    font-size: 14px;
+    color: #d6f4f5;
+  }
+  .q-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 14px;
+  }
+  .q-title { font-size: 16px; font-weight: 700; margin: 0 0 4px 0; }
+  .q-why { font-size: 12.5px; color: var(--muted); margin: 0 0 12px 0; }
+  .q-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .q-opt {
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 99px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .q-opt:hover { border-color: var(--accent); }
+  .q-opt.selected {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #11161c;
+    font-weight: 700;
+  }
+
+  /* ---- Step 3: Preview & Refine ---- */
+  .batch-strip {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+  }
+  .batch-tab {
+    min-width: 210px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 14px;
+    cursor: pointer;
+    text-align: left;
+    transition: 0.15s;
+  }
+  .batch-tab.active { border-color: var(--accent); background: var(--surface-2); }
+  .batch-tab-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 99px; background: var(--muted); display: inline-block;
+  }
+  .status-dot.rendering, .status-dot.queued { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .status-dot.done { background: var(--teal); }
+  .status-dot.error { background: var(--danger); }
+
+  .preview-grid {
+    display: grid;
+    grid-template-columns: 380px 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 1020px) { .preview-grid { grid-template-columns: 1fr; } }
+
+  .player-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 9/16;
+    background: #06080b;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .player-wrap video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .render-overlay {
+    position: absolute; inset: 0;
+    background: rgba(9,13,18,0.82);
+    backdrop-filter: blur(6px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    text-align: center;
+    padding: 20px;
+  }
+  .render-overlay.show { display: flex; }
+  .spinner {
+    width: 34px; height: 34px;
+    border: 3px solid rgba(229,165,75,0.2);
+    border-top-color: var(--accent);
+    border-radius: 99px;
+    animation: spin 0.85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .safe-overlay { position: absolute; inset: 0; pointer-events: none; display: none; }
+  .safe-overlay.on { display: block; }
+  .sz-top {
+    position: absolute; top: 0; left: 0; right: 0; height: 9.9%;
+    background: rgba(255,70,70,0.24); border-bottom: 1px dashed rgba(255,120,120,0.9);
+    display: flex; align-items: flex-end; justify-content: center; font-size: 10px; font-weight: 700; padding-bottom: 4px;
+  }
+  .sz-bottom {
+    position: absolute; bottom: 0; left: 0; right: 0; height: 17.7%;
+    background: rgba(255,70,70,0.24); border-top: 1px dashed rgba(255,120,120,0.9);
+    display: flex; align-items: flex-start; justify-content: center; font-size: 10px; font-weight: 700; padding-top: 5px;
+  }
+  .sz-right {
+    position: absolute; top: 9.9%; bottom: 17.7%; right: 0; width: 11.1%;
+    background: rgba(255,70,70,0.24); border-left: 1px dashed rgba(255,120,120,0.9);
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 11px;
+  }
+
+  .chat-log {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .chat-msg {
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .chat-msg.user { background: var(--accent-soft); border: 1px solid rgba(229,165,75,0.35); align-self: flex-end; max-width: 88%; }
+  .chat-msg.ai { background: var(--surface-2); border: 1px solid var(--border); align-self: flex-start; max-width: 92%; color: #dbe6f2; }
+  .chat-input-row { display: flex; gap: 8px; }
+  .chat-input-row input { flex: 1; }
+
+  .scene-item {
+    background: #0d1219;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .scene-summary {
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+  }
+  .scene-summary:hover { background: rgba(255,255,255,0.025); }
+  .scene-body {
+    display: none;
+    padding: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .scene-item.open .scene-body { display: block; }
+  .scene-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .scene-grid .full { grid-column: 1 / -1; }
+  .pill {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    padding: 3px 8px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  .pill.teal { background: var(--teal-soft); color: var(--teal); }
+  .pill.err { background: var(--danger-soft); color: var(--danger); }
+
+  .contact-sheet { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+
+  /* ---- Step 4: Schedule ---- */
+  .sched-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 960px) { .sched-grid { grid-template-columns: 1fr; } }
+  .sched-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    background: #0c1117;
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .sched-row input[type="checkbox"] { width: auto; accent-color: var(--accent); transform: scale(1.2); }
+  .slot-preview {
+    font-size: 12.5px;
+    color: var(--teal);
+    font-weight: 600;
+  }
+
+  /* ---- Library & Queue ---- */
+  .lib-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 14px;
+  }
+  .lib-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .lib-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  table.qtable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.qtable th, table.qtable td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.qtable th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .empty { color: var(--muted); font-size: 13px; padding: 14px 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand"><div class="brand-mark"></div><span>IG REEL STUDIO</span></div>
+
+  <nav class="stepper">
+    <button class="step-btn active" data-view="brief" onclick="goView('brief')"><span class="step-num">1</span>Brief & Assets</button>
+    <button class="step-btn" data-view="clarify" onclick="goView('clarify')"><span class="step-num">2</span>Clarify</button>
+    <button class="step-btn" data-view="preview" onclick="goView('preview')"><span class="step-num">3</span>Preview & Refine</button>
+    <button class="step-btn" data-view="schedule" onclick="goView('schedule')"><span class="step-num">4</span>Approve & Schedule</button>
+  </nav>
+
+  <div class="nav-right">
+    <button class="ghost sm" onclick="goView('library')">Library & Queue</button>
+  </div>
+</header>
+
+<main>
+  <!-- ==================== STEP 1: BRIEF & UPLOAD ==================== -->
+  <section id="view-brief" class="view active">
+    <h1 class="hero-heading">Create Instagram Reels</h1>
+    <p class="hero-sub">Describe what you want to make, drop in any photos or videos, and let the director ask quick questions before rendering.</p>
+
+    <div class="brief-grid">
+      <div class="card">
+        <div class="card-title"><span>Your Prompt</span><span id="modelHint" style="font-weight:500;"></span></div>
+        <textarea id="briefPrompt" class="prompt-area" placeholder="Example: Create 2 animated iconographic Reels for Belgian contractors explaining how Constructief solves crew shortages: screened teams, A1/Limosa compliance, 14-day trial on site, pay on results. Use my uploaded construction site photo on the intro and CTA."></textarea>
+
+        <div class="starter-chips">
+          <div class="chip" onclick="useStarter(0)">4 guarantees (1 Reel)</div>
+          <div class="chip" onclick="useStarter(1)">3-video myth-busting series</div>
+          <div class="chip" onclick="useStarter(2)">How it works timeline</div>
+        </div>
+
+        <div class="opts-row">
+          <div>
+            <label class="lbl">Brand</label>
+            <select id="briefBrand"></select>
+          </div>
+          <div>
+            <label class="lbl">Videos to Generate</label>
+            <select id="briefCount">
+              <option value="1" selected>1 Reel</option>
+              <option value="2">2 Reels (series)</option>
+              <option value="3">3 Reels (series)</option>
+              <option value="4">4 Reels (series)</option>
+              <option value="5">5 Reels (series)</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Scenes per Video</label>
+            <select id="briefScenes">
+              <option value="4">4 scenes (~15s)</option>
+              <option value="5" selected>5 scenes (~19s)</option>
+              <option value="6">6 scenes (~23s)</option>
+              <option value="7">7 scenes (~27s)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:10px;margin-top:20px;flex-wrap:wrap;">
+          <button class="primary" id="btnStartPlan" onclick="startClarify()">Continue & Ask Questions →</button>
+          <button class="ghost" id="btnSkipQa" onclick="generateNow(false)">Skip Q&A & Generate Now</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Assets (Photos, Videos, Audio)</span>
+          <span id="selectedAssetCount" style="color:var(--accent);">0 selected</span>
+        </div>
+
+        <div class="dropzone" id="dropzone" onclick="document.getElementById('fileInput').click()">
+          <div style="font-size:24px;margin-bottom:6px;">⬆</div>
+          <div style="font-weight:700;margin-bottom:4px;">Drop photos, videos, or audio here</div>
+          <div style="font-size:12px;color:var(--muted);">JPG, PNG, WebP · MP4, MOV, WebM · MP3, WAV</div>
+          <input id="fileInput" type="file" multiple accept="image/*,video/*,audio/*" style="display:none;" onchange="uploadFiles(this.files)" />
+        </div>
+
+        <div id="assetGrid" class="asset-grid"></div>
+
+        <div id="inboxImportWrap" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:none;">
+          <label class="lbl">Available in inbox/ (click to import)</label>
+          <div id="inboxChips" class="inbox-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== STEP 2: CLARIFY ==================== -->
+  <section id="view-clarify" class="view">
+    <div class="qa-wrap">
+      <h1 class="hero-heading">A few quick questions</h1>
+      <p class="hero-sub">Answer what matters so every Reel hits the right angle, visuals, and call to action.</p>
+
+      <div id="qaLoading" class="card" style="text-align:center;padding:42px;display:none;">
+        <div class="spinner" style="margin:0 auto 14px;"></div>
+        <div style="font-weight:600;">Analyzing your prompt and assets…</div>
+      </div>
+
+      <div id="qaContent" style="display:none;">
+        <div id="qaSummary" class="summary-box"></div>
+        <div id="qaList"></div>
+
+        <div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;margin-top:18px;">
+          <button class="ghost" onclick="goView('brief')">← Edit Brief</button>
+          <div style="display:flex;gap:10px;">
+            <button class="ghost" onclick="recheckQuestions()">Ask follow-up?</button>
+            <button class="primary" id="btnGenerateFromQa" onclick="generateNow(true)">Generate Reel(s) →</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="qaEmpty" class="card" style="text-align:center;padding:34px;">
+        <div style="color:var(--muted);margin-bottom:14px;">No active planning session yet. Start from your brief first.</div>
+        <button class="primary" onclick="goView('brief')">Go to Brief</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== STEP 3: PREVIEW & REFINE ==================== -->
+  <section id="view-preview" class="view">
+    <div id="batchStrip" class="batch-strip"></div>
+
+    <div id="previewEmpty" class="card" style="text-align:center;padding:42px;display:none;">
+      <div style="color:var(--muted);margin-bottom:14px;">No Reel selected yet. Create one from a prompt or pick one from Library.</div>
+      <div style="display:flex;gap:10px;justify-content:center;">
+        <button class="primary" onclick="goView('brief')">Create Reel</button>
+        <button onclick="goView('library')">Open Library</button>
+      </div>
+    </div>
+
+    <div id="previewMain" class="preview-grid" style="display:none;">
+      <!-- LEFT: Video player -->
+      <div>
+        <div class="card">
+          <div class="card-title">
+            <span id="pvTitle">Preview</span>
+            <span id="pvMeta" style="font-weight:500;"></span>
+          </div>
+
+          <div class="player-wrap">
+            <video id="pvVideo" controls loop playsinline></video>
+            <div id="pvSafeOverlay" class="safe-overlay">
+              <div class="sz-top">IG TOP UI</div>
+              <div class="sz-right"><span>♥</span><span>💬</span><span>↗</span><span>⋮</span></div>
+              <div class="sz-bottom">CAPTION / HANDLE / AUDIO</div>
+            </div>
+            <div id="pvRenderOverlay" class="render-overlay">
+              <div class="spinner"></div>
+              <div id="pvRenderMsg" style="font-weight:600;color:var(--accent);">Rendering Reel…</div>
+              <div style="font-size:12px;color:var(--muted);">Takes ~30–60s locally</div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;">
+              <input type="checkbox" style="width:auto;" onchange="document.getElementById('pvSafeOverlay').classList.toggle('on', this.checked)" />
+              Show IG Safe Zones
+            </label>
+            <a id="pvDownload" href="#" download style="font-size:12px;color:var(--accent);text-decoration:none;">Download MP4</a>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px;">
+            <button onclick="undoCurrent()">↶ Undo</button>
+            <button onclick="rerenderCurrent()">↻ Re-render</button>
+          </div>
+          <button class="primary" style="width:100%;margin-top:10px;" onclick="goToScheduleFromPreview()">Approve & Schedule →</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Version History</div>
+          <div id="pvHistory" style="display:flex;flex-direction:column;gap:6px;max-height:160px;overflow-y:auto;"></div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Conversational Redo, Caption, Scene Editor, Contact Sheet -->
+      <div>
+        <div class="card">
+          <div class="card-title">
+            <span>Ask for Changes (AI Editor)</span>
+            <span style="font-size:11px;color:var(--muted);text-transform:none;font-weight:400;">Change one scene, swap a photo/video, or rewrite copy</span>
+          </div>
+          <div id="chatLog" class="chat-log"></div>
+          <div class="chat-input-row">
+            <input id="chatInput" placeholder="e.g. 'Make scene 2 punchier with a bigger stat' or 'Use my uploaded construction video on scene 1'..." onkeydown="if(event.key==='Enter')sendChatEdit()" />
+            <button class="primary" id="btnChatSend" onclick="sendChatEdit()">Apply Change</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Instagram Caption</span>
+            <button class="sm" onclick="rewriteCaption()">AI Rewrite</button>
+          </div>
+          <textarea id="pvCaption" rows="3" style="margin-bottom:8px;"></textarea>
+          <div style="display:flex;justify-content:flex-end;">
+            <button class="sm" onclick="saveCaption()">Save Caption</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Scenes (Fine-Tune Manually)</span><span id="pvSceneCount"></span></div>
+          <div id="pvScenes"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Scene Contact Sheet</div>
+          <img id="pvContact" class="contact-sheet" alt="Contact sheet" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== STEP 4: APPROVE & SCHEDULE ==================== -->
+  <section id="view-schedule" class="view">
+    <h1 class="hero-heading">Approve & Schedule Publishing</h1>
+    <p class="hero-sub">Pick 1 or many finished Reels, choose auto-spaced series dates or custom times, and queue them for publishing.</p>
+
+    <div class="sched-grid">
+      <div class="card">
+        <div class="card-title">
+          <span>Select Reels to Publish</span>
+          <button class="sm ghost" onclick="toggleSelectAllReels()">Select All Rendered</button>
+        </div>
+        <div id="schedList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Publishing Schedule</div>
+        <div style="display:grid;gap:12px;">
+          <div>
+            <label class="lbl">Instagram Account</label>
+            <select id="schedAccount" onchange="refreshSlotPreview()"></select>
+          </div>
+          <div>
+            <label class="lbl">Mode</label>
+            <select id="schedMode" onchange="onSchedModeChange()">
+              <option value="series">Auto-schedule series (every N days)</option>
+              <option value="draft">Save as Drafts (no publish time)</option>
+              <option value="now">Publish Now (next worker pass)</option>
+            </select>
+          </div>
+          <div id="schedSeriesOpts" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
+            <div>
+              <label class="lbl">Start Date</label>
+              <input id="schedStartDate" type="date" onchange="refreshSlotPreview()" />
+            </div>
+            <div>
+              <label class="lbl">Time</label>
+              <input id="schedTime" type="time" value="19:05" onchange="refreshSlotPreview()" />
+            </div>
+            <div>
+              <label class="lbl">Every N Days</label>
+              <select id="schedEvery" onchange="refreshSlotPreview()">
+                <option value="1">1 day</option>
+                <option value="2" selected>2 days</option>
+                <option value="3">3 days</option>
+                <option value="7">7 days</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="schedSlotSummary" style="background:#0b1016;border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12.5px;"></div>
+
+          <button class="primary" id="btnConfirmSchedule" onclick="confirmSchedule()">Confirm & Schedule Selected Reels</button>
+          <div id="schedResults" style="font-size:12.5px;white-space:pre-wrap;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== LIBRARY & QUEUE ==================== -->
+  <section id="view-library" class="view">
+    <h1 class="hero-heading">Library & Publishing Queue</h1>
+    <p class="hero-sub">Reopen any Reel to refine it, or check what is scheduled, drafted, published, or failed.</p>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Generated Reels</span>
+        <button class="sm primary" onclick="goView('brief')">+ New Reel</button>
+      </div>
+      <div id="libReels" class="lib-grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Instagram Publisher Queue</span>
+        <button class="sm ghost" onclick="loadQueue()">↻ Refresh</button>
+      </div>
+      <div id="queueWrap"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const INITIAL_REEL = __INITIAL_REEL__;
+
+const STARTERS = [
+  "Create 1 animated iconographic Reel for Belgian and Dutch contractors about Constructief's 4 guarantees: personally screened Eastern European crews, full A1/Limosa compliance, 14-day on-site trial, and pay on results. Close with link in bio CTA.",
+  "Create a 3-Reel series busting common myths contractors have about hiring cross-border construction teams: (1) paperwork/compliance, (2) skill quality, (3) upfront risk. Keep each punchy, architectural, and calm.",
+  "Create a 1-Reel step-by-step timeline explaining how a contractor goes from crew shortage to a screened team on site with Constructief in 4 simple steps."
+];
+
+const STATE = {
+  meta: { brands: [], accounts: [], icons: [], scene_types: [] },
+  assets: [],
+  inboxFiles: [],
+  selectedAssetIds: new Set(),
+  questions: [],
+  answers: {},
+  batchIds: [],
+  allReels: [],
+  currentReelId: null,
+  currentSpec: null,
+  chatByReel: {},
+  schedSelected: new Set(),
+  schedMode: "series",
+  slotPreview: {},
+  pollTimer: null,
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function toast(msg, kind="ok") {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "show " + kind;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.className = ""; }, 4500);
+}
+
+async function api(url, opts={}) {
+  const headers = opts.body instanceof FormData ? {} : {"Content-Type":"application/json"};
+  const r = await fetch(url, { headers, ...opts });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+function goView(name) {
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  const target = document.getElementById(`view-${name}`);
+  if (target) target.classList.add("active");
+  document.querySelectorAll(".step-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === name);
+  });
+  if (name === "preview") renderPreviewView();
+  if (name === "schedule") renderScheduleView();
+  if (name === "library") { refreshReels().then(renderLibrary); loadQueue(); }
+}
+
+function useStarter(i) {
+  document.getElementById("briefPrompt").value = STARTERS[i];
+  if (i === 1) document.getElementById("briefCount").value = "3";
+  else document.getElementById("briefCount").value = "1";
+}
+
+// ---- Init ----
+async function init() {
+  STATE.meta = await api("/api/meta");
+  document.getElementById("briefBrand").innerHTML =
+    STATE.meta.brands.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join("");
+  document.getElementById("schedAccount").innerHTML =
+    STATE.meta.accounts.map(a => `<option value="${esc(a.name)}">${esc(a.name)} (${esc(a.timezone)})</option>`).join("") ||
+    `<option value="">(no account configured)</option>`;
+  document.getElementById("modelHint").textContent =
+    STATE.meta.has_openai_key ? `AI: ${STATE.meta.openai_model || "OpenAI"}` : "OPENAI_API_KEY missing";
+
+  await Promise.all([refreshAssets(), refreshReels()]);
+
+  if (INITIAL_REEL) {
+    STATE.batchIds = [INITIAL_REEL];
+    await openReel(INITIAL_REEL);
+    goView("preview");
+  }
+  setupDropzone();
+  startGlobalPolling();
+}
+
+// ---- Assets & Uploads ----
+function setupDropzone() {
+  const dz = document.getElementById("dropzone");
+  ["dragenter","dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("drag"); }));
+  ["dragleave","drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("drag"); }));
+  dz.addEventListener("drop", e => { if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files); });
+}
+
+async function refreshAssets() {
+  const data = await api("/api/assets");
+  STATE.assets = data.assets || [];
+  STATE.inboxFiles = data.inbox_files || [];
+  renderAssets();
+}
+
+function renderAssets() {
+  const grid = document.getElementById("assetGrid");
+  if (!STATE.assets.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1;font-size:12px;color:var(--muted);padding-top:6px;">No uploads yet. Optional — reels look great with blueprint graphics too.</div>`;
+  } else {
+    grid.innerHTML = STATE.assets.map(a => {
+      const sel = STATE.selectedAssetIds.has(a.id);
+      const media = a.kind === "video"
+        ? `<video src="${esc(a.url)}" muted preload="metadata"></video>`
+        : a.kind === "audio"
+          ? `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:28px;color:var(--accent);">♪</div>`
+          : `<img src="${esc(a.url)}" alt="${esc(a.name)}" />`;
+      return `
+        <div class="asset-tile ${sel ? "selected" : ""}" onclick="toggleAsset('${esc(a.id)}')">
+          ${media}
+          <span class="asset-badge">${esc(a.kind)}</span>
+          <button class="asset-del" onclick="event.stopPropagation();deleteAsset('${esc(a.id)}')">×</button>
+          <div class="asset-name">${esc(a.name)}</div>
+        </div>
+      `;
+    }).join("");
+  }
+  document.getElementById("selectedAssetCount").textContent = `${STATE.selectedAssetIds.size} selected`;
+
+  const wrap = document.getElementById("inboxImportWrap");
+  const chips = document.getElementById("inboxChips");
+  if (STATE.inboxFiles.length) {
+    wrap.style.display = "block";
+    chips.innerHTML = STATE.inboxFiles.map(f =>
+      `<button class="sm ghost" onclick="importFromInbox('${esc(f.name)}')">+ ${esc(f.name)} (${esc(f.kind)})</button>`
+    ).join("");
+  } else {
+    wrap.style.display = "none";
+  }
+}
+
+function toggleAsset(id) {
+  if (STATE.selectedAssetIds.has(id)) STATE.selectedAssetIds.delete(id);
+  else STATE.selectedAssetIds.add(id);
+  renderAssets();
+}
+
+async function uploadFiles(fileList) {
+  const fd = new FormData();
+  for (const f of fileList) fd.append("files", f);
+  try {
+    toast(`Uploading ${fileList.length} file(s)…`, "warn");
+    const res = await api("/api/assets/upload", { method: "POST", body: fd });
+    (res.uploaded || []).forEach(a => STATE.selectedAssetIds.add(a.id));
+    if (res.errors?.length) toast(res.errors.join("; "), "err");
+    else toast(`Uploaded ${res.uploaded.length} asset(s)!`, "ok");
+    await refreshAssets();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function importFromInbox(name) {
+  try {
+    const res = await api("/api/assets/import-inbox", {
+      method: "POST",
+      body: JSON.stringify({ names: [name] })
+    });
+    (res.imported || []).forEach(a => STATE.selectedAssetIds.add(a.id));
+    toast(`Imported ${name}`, "ok");
+    await refreshAssets();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function deleteAsset(id) {
+  try {
+    await api(`/api/assets/${encodeURIComponent(id)}`, { method: "DELETE" });
+    STATE.selectedAssetIds.delete(id);
+    await refreshAssets();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+// ---- Step 2: Clarifying Q&A ----
+async function startClarify(priorAnswers=null) {
+  const prompt = document.getElementById("briefPrompt").value.trim();
+  if (!prompt) return toast("Write a prompt describing what you want to make first.", "err");
+
+  goView("clarify");
+  document.getElementById("qaEmpty").style.display = "none";
+  document.getElementById("qaContent").style.display = "none";
+  document.getElementById("qaLoading").style.display = "block";
+
+  try {
+    const plan = await api("/api/studio/plan", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt,
+        brand: document.getElementById("briefBrand").value,
+        video_count: Number(document.getElementById("briefCount").value || 1),
+        scenes: Number(document.getElementById("briefScenes").value || 5),
+        asset_ids: Array.from(STATE.selectedAssetIds),
+        prior_answers: priorAnswers,
+      })
+    });
+    STATE.questions = plan.questions || [];
+    if (!priorAnswers) STATE.answers = {};
+    document.getElementById("qaLoading").style.display = "none";
+    document.getElementById("qaContent").style.display = "block";
+    document.getElementById("qaSummary").textContent = plan.summary || "I understand your brief. Review any quick questions below before generating.";
+    renderQuestions(plan.ready);
+  } catch (e) {
+    document.getElementById("qaLoading").style.display = "none";
+    document.getElementById("qaEmpty").style.display = "block";
+    toast(e.message, "err");
+  }
+}
+
+function renderQuestions(ready) {
+  const list = document.getElementById("qaList");
+  if (!STATE.questions.length || ready) {
+    list.innerHTML = `<div class="q-card" style="text-align:center;border-color:rgba(91,180,182,0.4);">
+      <div class="q-title" style="color:var(--teal);">Everything looks crystal clear!</div>
+      <div class="q-why">No missing details — ready to generate your animated iconographic Reel(s).</div>
+    </div>`;
+    return;
+  }
+  list.innerHTML = STATE.questions.map((q, idx) => {
+    const cur = STATE.answers[q.id];
+    const custom = STATE.answers[`${q.id}__custom`] || "";
+    const optsHtml = (q.options || []).map((opt, optIdx) => {
+      const selected = q.type === "multi"
+        ? Array.isArray(cur) && cur.includes(opt)
+        : cur === opt;
+      return `<div class="q-opt ${selected ? "selected" : ""}" onclick="pickOption(${idx},${optIdx})">${esc(opt)}</div>`;
+    }).join("");
+    return `
+      <div class="q-card">
+        <div class="q-title">${idx + 1}. ${esc(q.question)}</div>
+        ${q.why ? `<div class="q-why">${esc(q.why)}</div>` : ""}
+        ${optsHtml ? `<div class="q-options">${optsHtml}</div>` : ""}
+        <input placeholder="${q.type === 'text' ? 'Type your answer…' : 'Or type a custom answer / extra detail…'}"
+               value="${esc(q.type === 'text' ? (cur || '') : custom)}"
+               oninput="setCustomAnswer('${esc(q.id)}','${esc(q.type)}',this.value)" />
+      </div>
+    `;
+  }).join("");
+}
+
+function pickOption(qIdx, optIdx) {
+  const q = STATE.questions[qIdx];
+  if (!q) return;
+  const qid = q.id;
+  const opt = (q.options || [])[optIdx];
+  if (q.type === "multi") {
+    const arr = Array.isArray(STATE.answers[qid]) ? [...STATE.answers[qid]] : [];
+    const i = arr.indexOf(opt);
+    if (i >= 0) arr.splice(i, 1); else arr.push(opt);
+    STATE.answers[qid] = arr;
+  } else {
+    STATE.answers[qid] = STATE.answers[qid] === opt ? "" : opt;
+  }
+  renderQuestions(false);
+}
+
+function setCustomAnswer(qid, qtype, val) {
+  if (qtype === "text") STATE.answers[qid] = val;
+  else STATE.answers[`${qid}__custom`] = val;
+}
+
+function recheckQuestions() {
+  startClarify(collectAnswers());
+}
+
+function collectAnswers() {
+  const out = {};
+  for (const q of STATE.questions) {
+    const v = STATE.answers[q.id];
+    const c = STATE.answers[`${q.id}__custom`];
+    const parts = [];
+    if (Array.isArray(v) && v.length) parts.push(v.join(", "));
+    else if (typeof v === "string" && v.trim()) parts.push(v.trim());
+    if (typeof c === "string" && c.trim()) parts.push(c.trim());
+    if (parts.length) out[q.question] = parts.join(" — ");
+  }
+  return out;
+}
+
+// ---- Generate 1 or N Reels ----
+async function generateNow(useAnswers) {
+  const prompt = document.getElementById("briefPrompt").value.trim();
+  if (!prompt) return toast("Enter a prompt first.", "err");
+
+  const btn1 = document.getElementById("btnGenerateFromQa");
+  const btn2 = document.getElementById("btnSkipQa");
+  btn1.disabled = true; btn2.disabled = true;
+  toast("Planning storyboard(s) & starting renders…", "warn");
+
+  try {
+    const res = await api("/api/studio/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt,
+        brand: document.getElementById("briefBrand").value,
+        video_count: Number(document.getElementById("briefCount").value || 1),
+        scenes: Number(document.getElementById("briefScenes").value || 5),
+        asset_ids: Array.from(STATE.selectedAssetIds),
+        answers: useAnswers ? collectAnswers() : {},
+      })
+    });
+    STATE.batchIds = res.ids || [];
+    STATE.schedSelected = new Set(STATE.batchIds);
+    await refreshReels();
+    if (STATE.batchIds.length) {
+      await openReel(STATE.batchIds[0]);
+      goView("preview");
+    }
+    toast(`Created ${STATE.batchIds.length} Reel(s)! Rendering in background.`, "ok");
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    btn1.disabled = false; btn2.disabled = false;
+  }
+}
+
+// ---- Reels List & Preview ----
+async function refreshReels() {
+  const data = await api("/api/reels");
+  STATE.allReels = data.reels || [];
+}
+
+async function openReel(id) {
+  STATE.currentReelId = id;
+  if (!STATE.batchIds.includes(id)) {
+    STATE.batchIds = [id, ...STATE.batchIds.slice(0, 5)];
+  }
+  try {
+    const data = await api(`/api/reels/${encodeURIComponent(id)}`);
+    STATE.currentSpec = data.spec;
+    renderPreviewMain(data);
+    renderBatchStrip();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function renderPreviewView() {
+  renderBatchStrip();
+  if (!STATE.currentReelId && STATE.allReels.length) {
+    openReel(STATE.allReels[0].id);
+    return;
+  }
+  const has = Boolean(STATE.currentReelId && STATE.currentSpec);
+  document.getElementById("previewEmpty").style.display = has ? "none" : "block";
+  document.getElementById("previewMain").style.display = has ? "grid" : "none";
+}
+
+function renderBatchStrip() {
+  const strip = document.getElementById("batchStrip");
+  const ids = STATE.batchIds.length ? STATE.batchIds : STATE.allReels.slice(0, 5).map(r => r.id);
+  if (!ids.length) { strip.innerHTML = ""; return; }
+  strip.innerHTML = ids.map(id => {
+    const info = STATE.allReels.find(r => r.id === id) || { id, title: id, duration_sec: 0, rendered: false, render_state: {} };
+    const st = (info.render_state || {}).status || (info.rendered ? "done" : "idle");
+    const active = id === STATE.currentReelId;
+    return `
+      <div class="batch-tab ${active ? "active" : ""}" onclick="openReel('${esc(id)}')">
+        <div class="batch-tab-top">
+          <span style="font-size:11px;color:var(--muted);">${esc(id)}</span>
+          <span class="status-dot ${esc(st)}"></span>
+        </div>
+        <div style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(info.title)}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px;">${info.duration_sec || 0}s · ${esc(st === "idle" ? (info.rendered ? "ready" : "draft") : st)}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderPreviewMain(data) {
+  const spec = data.spec;
+  document.getElementById("previewEmpty").style.display = "none";
+  document.getElementById("previewMain").style.display = "grid";
+
+  const dur = (spec.scenes || []).reduce((a, s) => a + Number(s.durationSec || 3.5), 0).toFixed(1);
+  document.getElementById("pvTitle").textContent = spec.title || spec.id;
+  document.getElementById("pvMeta").textContent = `${dur}s · ${spec.scenes.length} scenes`;
+  document.getElementById("pvSceneCount").textContent = `${spec.scenes.length} scenes`;
+  document.getElementById("pvCaption").value = spec.caption || "";
+
+  const bust = Date.now();
+  const vid = document.getElementById("pvVideo");
+  const dl = document.getElementById("pvDownload");
+  if (data.rendered) {
+    vid.src = `/api/reels/${encodeURIComponent(spec.id)}/video?t=${bust}`;
+    dl.href = `/api/reels/${encodeURIComponent(spec.id)}/video?download=1`;
+    dl.style.display = "inline";
+  } else {
+    vid.removeAttribute("src");
+    dl.style.display = "none";
+  }
+  const sheet = document.getElementById("pvContact");
+  if (data.has_contact_sheet) {
+    sheet.src = `/api/reels/${encodeURIComponent(spec.id)}/contact-sheet?t=${bust}`;
+    sheet.style.display = "block";
+  } else {
+    sheet.style.display = "none";
+  }
+
+  const rs = data.render_state || {};
+  const ov = document.getElementById("pvRenderOverlay");
+  if (rs.status === "queued" || rs.status === "rendering") {
+    ov.classList.add("show");
+    document.getElementById("pvRenderMsg").textContent = rs.message || "Rendering…";
+  } else {
+    ov.classList.remove("show");
+  }
+
+  renderChatLog(spec.id);
+
+  // Scenes accordion
+  const assetOptions = STATE.assets
+    .filter(a => a.kind === "image" || a.kind === "video")
+    .map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.kind)})</option>`)
+    .join("");
+
+  document.getElementById("pvScenes").innerHTML = spec.scenes.map((s, i) => `
+    <div class="scene-item" id="sc-item-${i}">
+      <div class="scene-summary" onclick="document.getElementById('sc-item-${i}').classList.toggle('open')">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="pill">#${i+1}</span>
+          <span class="pill teal">${esc(s.type)}</span>
+          <span style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(s.headline || "")}</span>
+        </div>
+        <span style="font-size:12px;color:var(--muted);white-space:nowrap;">${esc(s.durationSec)}s ▾</span>
+      </div>
+      <div class="scene-body">
+        <div class="scene-grid">
+          <div>
+            <label class="lbl">Template</label>
+            <select id="ed-type-${i}">
+              ${STATE.meta.scene_types.map(t => `<option value="${t}" ${s.type===t?'selected':''}>${t}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Background</label>
+            <select id="ed-bg-${i}">
+              ${["blueprint","beams","photo","video"].map(b => `<option value="${b}" ${s.background===b?'selected':''}>${b}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Duration (sec)</label>
+            <input id="ed-dur-${i}" type="number" step="0.2" min="2" max="8" value="${esc(s.durationSec)}" />
+          </div>
+          <div>
+            <label class="lbl">Icon</label>
+            <select id="ed-icon-${i}">
+              ${STATE.meta.icons.map(ic => `<option value="${ic}" ${s.icon===ic?'selected':''}>${ic}</option>`).join("")}
+            </select>
+          </div>
+          ${assetOptions ? `
+          <div class="full">
+            <label class="lbl">Assign Uploaded Photo / Video to Scene ${i+1}</label>
+            <div style="display:flex;gap:8px;">
+              <select id="ed-asset-${i}"><option value="">— pick uploaded asset —</option>${assetOptions}</select>
+              <button class="sm" onclick="assignSceneAsset(${i})">Use Asset</button>
+            </div>
+          </div>` : ""}
+          <div class="full">
+            <label class="lbl">Eyebrow</label>
+            <input id="ed-eye-${i}" value="${esc(s.eyebrow || '')}" />
+          </div>
+          <div class="full">
+            <label class="lbl">Headline</label>
+            <input id="ed-head-${i}" value="${esc(s.headline || '')}" />
+          </div>
+          <div class="full">
+            <label class="lbl">Subheadline</label>
+            <input id="ed-sub-${i}" value="${esc(s.subheadline || '')}" />
+          </div>
+          <div class="full" style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+            <button class="sm primary" onclick="saveSceneEdit(${i})">Save Scene & Re-render</button>
+          </div>
+          <div class="full" style="display:flex;gap:8px;padding-top:10px;border-top:1px dashed var(--border);">
+            <input id="ed-redo-${i}" placeholder="AI redo scene ${i+1} only…" />
+            <button class="sm" onclick="redoOneScene(${i})">AI Redo</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `).join("");
+
+  // History
+  const histEl = document.getElementById("pvHistory");
+  const hist = data.history || [];
+  if (!hist.length) {
+    histEl.innerHTML = `<div style="font-size:12px;color:var(--muted);">No previous versions yet.</div>`;
+  } else {
+    histEl.innerHTML = hist.map(h => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:#0b1016;border:1px solid var(--border);font-size:12px;">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>v${h.version}</b> · ${esc(h.note || h.saved_at)}</span>
+        <button class="sm ghost" onclick="revertVersion('${esc(h.file)}')">Restore</button>
+      </div>
+    `).join("");
+  }
+}
+
+function renderChatLog(rid) {
+  const el = document.getElementById("chatLog");
+  const msgs = STATE.chatByReel[rid] || [];
+  if (!msgs.length) {
+    el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">Ask in plain English/Dutch to change anything — e.g. <i>"make scene 3 a step timeline"</i>, <i>"shorter headline on scene 1"</i>, or <i>"use my uploaded site photo everywhere"</i>.</div>`;
+    return;
+  }
+  el.innerHTML = msgs.map(m => `<div class="chat-msg ${m.role}">${esc(m.text)}</div>`).join("");
+  el.scrollTop = el.scrollHeight;
+}
+
+async function sendChatEdit() {
+  const rid = STATE.currentReelId;
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!rid || !text) return;
+  input.value = "";
+  const btn = document.getElementById("btnChatSend");
+  btn.disabled = true;
+
+  STATE.chatByReel[rid] = STATE.chatByReel[rid] || [];
+  STATE.chatByReel[rid].push({ role: "user", text });
+  renderChatLog(rid);
+
+  try {
+    const res = await api(`/api/reels/${encodeURIComponent(rid)}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ instruction: text, render: true })
+    });
+    STATE.chatByReel[rid].push({ role: "ai", text: res.summary + (res.rendering ? " (Re-rendering preview…)" : "") });
+    await openReel(rid);
+    toast(res.summary, "ok");
+  } catch (e) {
+    STATE.chatByReel[rid].push({ role: "ai", text: "Error: " + e.message });
+    renderChatLog(rid);
+    toast(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveSceneEdit(i) {
+  const rid = STATE.currentReelId;
+  const patch = {
+    type: document.getElementById(`ed-type-${i}`).value,
+    background: document.getElementById(`ed-bg-${i}`).value,
+    durationSec: Number(document.getElementById(`ed-dur-${i}`).value),
+    icon: document.getElementById(`ed-icon-${i}`).value,
+    eyebrow: document.getElementById(`ed-eye-${i}`).value,
+    headline: document.getElementById(`ed-head-${i}`).value,
+    subheadline: document.getElementById(`ed-sub-${i}`).value,
+  };
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/scene/${i}`, {
+      method: "PUT",
+      body: JSON.stringify({ patch, render: true })
+    });
+    toast(`Scene ${i+1} saved — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function assignSceneAsset(i) {
+  const rid = STATE.currentReelId;
+  const aid = document.getElementById(`ed-asset-${i}`).value;
+  if (!aid) return toast("Pick an uploaded asset first.", "err");
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/asset`, {
+      method: "POST",
+      body: JSON.stringify({ asset_id: aid, scene_index: i, render: true })
+    });
+    toast(`Asset assigned to scene ${i+1} — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function redoOneScene(i) {
+  const rid = STATE.currentReelId;
+  const instr = document.getElementById(`ed-redo-${i}`).value.trim();
+  if (!instr) return toast("Type what you want changed in this scene.", "err");
+  try {
+    toast(`Redoing scene ${i+1}…`, "warn");
+    await api(`/api/reels/${encodeURIComponent(rid)}/scene/${i}/redo`, {
+      method: "POST",
+      body: JSON.stringify({ instruction: instr, render: true })
+    });
+    toast(`Scene ${i+1} updated — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function saveCaption() {
+  const rid = STATE.currentReelId;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/caption`, {
+      method: "PUT",
+      body: JSON.stringify({ caption: document.getElementById("pvCaption").value })
+    });
+    toast("Caption saved.", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function rewriteCaption() {
+  const rid = STATE.currentReelId;
+  try {
+    toast("Rewriting caption…", "warn");
+    const res = await api(`/api/reels/${encodeURIComponent(rid)}/caption/redo`, {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+    document.getElementById("pvCaption").value = res.caption;
+    toast("Caption rewritten.", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function rerenderCurrent() {
+  const rid = STATE.currentReelId;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/render`, { method: "POST" });
+    toast("Queued for re-render.", "warn");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function undoCurrent() {
+  const rid = STATE.currentReelId;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/undo`, { method: "POST" });
+    toast("Reverted to previous version — re-rendering…", "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function revertVersion(file) {
+  const rid = STATE.currentReelId;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/revert`, {
+      method: "POST",
+      body: JSON.stringify({ file })
+    });
+    toast(`Restored ${file} — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+// ---- Global polling for active renders ----
+function startGlobalPolling() {
+  if (STATE.pollTimer) clearInterval(STATE.pollTimer);
+  STATE.pollTimer = setInterval(async () => {
+    const busy = STATE.allReels.some(r => ["queued","rendering"].includes((r.render_state || {}).status));
+    if (!busy && !(STATE.currentReelId && document.getElementById("pvRenderOverlay").classList.contains("show"))) return;
+    const prevStatus = STATE.currentReelId
+      ? ((STATE.allReels.find(r => r.id === STATE.currentReelId) || {}).render_state || {}).status
+      : null;
+    await refreshReels();
+    renderBatchStrip();
+    if (STATE.currentReelId) {
+      const cur = STATE.allReels.find(r => r.id === STATE.currentReelId);
+      const nowStatus = ((cur || {}).render_state || {}).status;
+      if (nowStatus && nowStatus !== prevStatus && (nowStatus === "done" || nowStatus === "error")) {
+        const data = await api(`/api/reels/${encodeURIComponent(STATE.currentReelId)}`);
+        renderPreviewMain(data);
+        toast(nowStatus === "done" ? "Render complete!" : `Render failed: ${data.render_state.message}`, nowStatus === "done" ? "ok" : "err");
+      }
+    }
+  }, 2000);
+}
+
+// ---- Step 4: Approve & Batch Schedule ----
+function goToScheduleFromPreview() {
+  if (STATE.currentReelId) STATE.schedSelected.add(STATE.currentReelId);
+  goView("schedule");
+}
+
+async function renderScheduleView() {
+  await refreshReels();
+  const list = document.getElementById("schedList");
+  const rendered = STATE.allReels.filter(r => r.rendered);
+  if (!rendered.length) {
+    list.innerHTML = `<div class="empty">No rendered Reels yet. Generate and render at least one Reel first.</div>`;
+    document.getElementById("schedSlotSummary").textContent = "";
+    return;
+  }
+  list.innerHTML = rendered.map(r => {
+    const chk = STATE.schedSelected.has(r.id) ? "checked" : "";
+    const slot = STATE.slotPreview[r.id];
+    return `
+      <div class="sched-row">
+        <input type="checkbox" ${chk} onchange="toggleSchedReel('${esc(r.id)}', this.checked)" />
+        <div style="flex:1;min-width:0;">
+          <div style="font-weight:700;">${esc(r.title)}</div>
+          <div style="font-size:12px;color:var(--muted);">${esc(r.id)} · ${r.duration_sec}s · ${r.scene_count} scenes</div>
+          ${slot ? `<div class="slot-preview">${esc(slot)}</div>` : ""}
+        </div>
+        <button class="sm ghost" onclick="openReel('${esc(r.id)}').then(()=>goView('preview'))">Preview</button>
+      </div>
+    `;
+  }).join("");
+  await refreshSlotPreview();
+}
+
+function toggleSchedReel(id, on) {
+  if (on) STATE.schedSelected.add(id); else STATE.schedSelected.delete(id);
+  refreshSlotPreview();
+}
+
+function toggleSelectAllReels() {
+  const rendered = STATE.allReels.filter(r => r.rendered);
+  if (STATE.schedSelected.size === rendered.length) STATE.schedSelected.clear();
+  else rendered.forEach(r => STATE.schedSelected.add(r.id));
+  renderScheduleView();
+}
+
+function onSchedModeChange() {
+  STATE.schedMode = document.getElementById("schedMode").value;
+  document.getElementById("schedSeriesOpts").style.display = STATE.schedMode === "series" ? "grid" : "none";
+  refreshSlotPreview();
+}
+
+async function refreshSlotPreview() {
+  const ids = Array.from(STATE.schedSelected).filter(id => STATE.allReels.some(r => r.id === id && r.rendered));
+  const summary = document.getElementById("schedSlotSummary");
+  if (!ids.length) {
+    STATE.slotPreview = {};
+    summary.textContent = "Select 1 or more rendered Reels on the left to preview publish slots.";
+    return;
+  }
+  try {
+    const res = await api("/api/schedule/preview", {
+      method: "POST",
+      body: JSON.stringify({
+        reel_ids: ids,
+        account: document.getElementById("schedAccount").value || null,
+        mode: document.getElementById("schedMode").value,
+        start_date: document.getElementById("schedStartDate").value || null,
+        at: document.getElementById("schedTime").value || "19:05",
+        every_days: Number(document.getElementById("schedEvery").value || 2),
+      })
+    });
+    STATE.slotPreview = {};
+    res.items.forEach(it => { STATE.slotPreview[it.reel_id] = it.display; });
+    summary.innerHTML = res.items.map((it, i) =>
+      `<div style="padding:4px 0;${i>0?'border-top:1px solid var(--border);':''}"><b>${esc(it.reel_id)}</b> → <span style="color:var(--teal);">${esc(it.display)}</span></div>`
+    ).join("");
+    STATE._lastPreviewItems = res.items;
+  } catch (e) { summary.textContent = e.message; }
+}
+
+async function confirmSchedule() {
+  const ids = Array.from(STATE.schedSelected).filter(id => STATE.allReels.some(r => r.id === id && r.rendered));
+  if (!ids.length) return toast("Select at least one Reel.", "err");
+  const mode = document.getElementById("schedMode").value;
+  const preview = STATE._lastPreviewItems || [];
+  const items = ids.map(id => {
+    const p = preview.find(x => x.reel_id === id) || {};
+    if (mode === "series") return { reel_id: id, mode: "at", date: p.date, at: p.at };
+    if (mode === "now") return { reel_id: id, mode: "now" };
+    return { reel_id: id, mode: "draft" };
+  });
+
+  const btn = document.getElementById("btnConfirmSchedule");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/schedule/confirm", {
+      method: "POST",
+      body: JSON.stringify({ account: document.getElementById("schedAccount").value || null, items })
+    });
+    const out = res.results.map(r => r.ok ? `✓ ${r.reel_id}: ${r.output}` : `✗ ${r.reel_id}: ${r.error}`).join("\n");
+    document.getElementById("schedResults").textContent = out;
+    toast(`Scheduled ${res.ok_count}/${res.total} Reel(s)!`, res.ok_count === res.total ? "ok" : "warn");
+  } catch (e) { toast(e.message, "err"); }
+  finally { btn.disabled = false; }
+}
+
+// ---- Library & Queue ----
+function renderLibrary() {
+  const el = document.getElementById("libReels");
+  if (!STATE.allReels.length) {
+    el.innerHTML = `<div class="empty">No generated Reels yet.</div>`;
+    return;
+  }
+  el.innerHTML = STATE.allReels.map(r => `
+    <div class="lib-card" onclick="openReel('${esc(r.id)}').then(()=>goView('preview'))">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span class="pill ${r.rendered ? 'teal' : ''}">${r.rendered ? 'ready' : 'draft'}</span>
+        <span style="font-size:11px;color:var(--muted);">${r.duration_sec}s · ${r.scene_count} scenes</span>
+      </div>
+      <div style="font-weight:700;font-size:14.5px;margin-bottom:4px;">${esc(r.title)}</div>
+      <div style="font-size:11.5px;color:var(--muted);">${esc(r.id)}</div>
+    </div>
+  `).join("");
+}
+
+async function loadQueue() {
+  try {
+    const q = await api("/api/queue");
+    const section = (title, items) => {
+      if (!items.length) return `<h4 style="margin:14px 0 6px;color:var(--muted);font-size:12px;">${title} (0)</h4><div class="empty">None</div>`;
+      return `<h4 style="margin:14px 0 6px;color:var(--muted);font-size:12px;">${title} (${items.length})</h4>
+        <table class="qtable"><thead><tr><th>Job ID</th><th>Status</th><th>Account</th><th>Time</th><th>Caption / Link</th></tr></thead><tbody>
+        ${items.map(j => `<tr>
+          <td><code>${esc(j.job_id)}</code></td>
+          <td><span class="pill ${j.status==='published'?'teal':(j.status==='failed'||j.status==='missed'?'err':'')}">${esc(j.status)}</span></td>
+          <td>${esc(j.account)}</td>
+          <td>${esc(j.publish_at || '—')}</td>
+          <td>${j.permalink ? `<a href="${esc(j.permalink)}" target="_blank" style="color:var(--accent);">Open on IG ↗</a>` : esc(j.error || j.caption || '')}</td>
+        </tr>`).join("")}
+        </tbody></table>`;
+    };
+    document.getElementById("queueWrap").innerHTML =
+      section("Scheduled Queue", q.queue) +
+      section("Drafts", q.drafts) +
+      section("Published", q.done) +
+      section("Failed / Missed / Cancelled", q.failed);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+init().catch(e => toast(e.message, "err"));
+</script>
+</body>
+</html>

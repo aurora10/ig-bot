@@ -21,7 +21,7 @@ case "$cmd" in
   undo-reel)            exec "$PY" scripts/ig_reel.py undo "$@" ;;
   approve-reel)         exec "$PY" scripts/ig_reel.py approve "$@" ;;
   reels)                exec "$PY" scripts/ig_reel.py list "$@" ;;
-  preview)              exec "$PY" scripts/ig_preview.py "$@" ;;
+  gui|preview)          exec "$PY" scripts/ig_preview.py "$@" ;;
   worker)               exec "$PY" scripts/ig_worker.py "$@" ;;
   push)                 exec "$PY" scripts/ig_push.py "$@" ;;
   verify)               exec bash verify.sh ;;
@@ -32,7 +32,8 @@ usage: ./ig <command> [args]
 Reel Studio (prompt -> animated iconographic Reel -> preview -> redo):
   create-reel "PROMPT" [--brand constructief] [--bg FILE] [--scenes 5]
   reels                                         list generated Reels
-  preview [REEL_ID] [--port 8765]               open preview & redo web UI
+  gui [REEL_ID] [--port 8765]                   open full Web GUI (prompt, upload, Q&A, preview, schedule)
+  preview [REEL_ID] [--port 8765]               alias for gui
   redo-scene REEL_ID NUM "INSTRUCTION"          redo one scene (1-based) & re-render
   redo-caption REEL_ID ["INSTRUCTION"]          regenerate caption only
   render-reel REEL_ID [--safe-zones]            render MP4 + contact sheet

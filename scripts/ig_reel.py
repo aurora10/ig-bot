@@ -42,7 +42,10 @@ SCENE_TYPES = (
     "cta_outro",
 )
 
-BACKGROUND_MODES = ("blueprint", "photo", "beams")
+BACKGROUND_MODES = ("blueprint", "photo", "video", "beams")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm")
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 
 AVAILABLE_ICONS = [
     "alert-triangle", "arrow-right", "award", "badge-check", "banknote", "bar-chart",
@@ -204,7 +207,7 @@ def list_reels() -> list[dict]:
 
 
 def _stage_asset(reel_id: str, src_path: str | Path, subdir: str = "bg") -> str:
-    """Copy a local image/audio file into studio/public/assets/<reel_id>/ and return relative path."""
+    """Copy a local image/video/audio file into studio/public/assets/<reel_id>/ and return relative path."""
     src = Path(src_path).expanduser().resolve()
     if not src.exists():
         raise FileNotFoundError(f"asset not found: {src}")
@@ -213,8 +216,19 @@ def _stage_asset(reel_id: str, src_path: str | Path, subdir: str = "bg") -> str:
     dest_dir = PUBLIC_ASSETS / reel_id
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"{subdir}_{safe_name}"
+    if dest.exists() and dest.stat().st_size == src.stat().st_size:
+        return f"assets/{reel_id}/{dest.name}"
     shutil.copy2(src, dest)
     return f"assets/{reel_id}/{dest.name}"
+
+
+def asset_kind(path_or_name: str) -> str:
+    ext = Path(str(path_or_name)).suffix.lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    return "image"
 
 
 def _clean_icon(name: Any, fallback: str = "sparkles") -> str:
@@ -351,11 +365,16 @@ def _openai_json(system_prompt: str, user_prompt: str) -> dict:
     return json.loads(content)
 
 
-def _schema_instructions(brand: dict, has_photo: bool) -> str:
-    bg_hint = (
-        '"photo" (use sparingly on hero/cta or all scenes for rich site photography), "blueprint", or "beams"'
-        if has_photo
-        else '"blueprint" or "beams"'
+def _schema_instructions(brand: dict, has_photo: bool, has_video: bool = False) -> str:
+    modes = ['"blueprint"', '"beams"']
+    if has_photo:
+        modes.append('"photo"')
+    if has_video:
+        modes.append('"video"')
+    bg_hint = ", ".join(modes) + (
+        " (use photo/video on hero, CTA, or scenes where real visuals reinforce the point; keep blueprint/beams for crisp icon/data scenes)"
+        if (has_photo or has_video)
+        else ""
     )
     return f"""You are a senior motion-graphics director creating crisp, high-converting Instagram Reels with clean iconographic scenes.
 
@@ -538,13 +557,447 @@ Instruction: {instruction or 'Write a stronger hook and clear call to action.'}"
 
 def set_background_asset(reel_id: str, image_path: str, apply_all: bool = False) -> dict:
     spec = load_spec(reel_id)
+    kind = asset_kind(image_path)
     rel = _stage_asset(reel_id, image_path, "bg")
     spec["backgroundAsset"] = rel
+    mode = "video" if kind == "video" else "photo"
     if apply_all:
         for s in spec.get("scenes", []):
-            s["background"] = "photo"
-    save_spec(reel_id, spec, snapshot_note="before background update")
+            s["background"] = mode
+            s["backgroundAsset"] = rel
+    save_spec(reel_id, spec, snapshot_note=f"before background update ({Path(image_path).name})")
     return spec
+
+
+# ---- Studio Q&A, batch generation & conversational edits -----------------
+
+def _summarize_assets(assets: list[dict] | None) -> str:
+    if not assets:
+        return "None uploaded (will use crisp animated blueprint & beam iconographics)."
+    lines = []
+    for i, a in enumerate(assets, 1):
+        lines.append(
+            f"- [{a.get('id', f'a{i}')}] {a.get('name', 'asset')} "
+            f"(type: {a.get('kind', asset_kind(a.get('name', '')))})"
+        )
+    return "\n".join(lines)
+
+
+def _format_answers(answers: dict | None) -> str:
+    if not answers:
+        return "No extra answers provided."
+    lines = []
+    for k, v in answers.items():
+        if isinstance(v, list):
+            val = ", ".join(str(x) for x in v if str(x).strip())
+        else:
+            val = str(v).strip()
+        if val:
+            lines.append(f"- {k}: {val}")
+    return "\n".join(lines) or "No extra answers provided."
+
+
+def plan_questions(
+    prompt: str,
+    brand_id: str = "constructief",
+    assets: list[dict] | None = None,
+    video_count: int = 1,
+    target_scenes: int = 5,
+    prior_answers: dict | None = None,
+) -> dict:
+    """Analyze a brief + uploaded assets and ask concise clarifying questions if needed."""
+    brand = load_brand(brand_id)
+    sys_prompt = f"""You are a sharp creative director planning Instagram Reels for {brand['name']} ({brand.get('handle', '')}).
+Audience: {brand.get('audience', '')}
+Language for questions: match the user's prompt language (default English if prompt is English, Dutch if prompt is Dutch).
+
+Decide if anything important is unclear before generating {video_count} Reel(s) ({target_scenes} scenes each).
+Good clarifying questions cover ONLY genuinely useful gaps, e.g.:
+- Target angle / specific pain point to lead with
+- Exact numbers, guarantees, or proof points to highlight (never invent claims)
+- Visual treatment (use uploaded photos/videos heavily vs. mostly clean dark blueprint infographics)
+- For multiple videos (video_count > 1): how to split topics across the series
+- Call to action / destination (link in bio, DM keyword, website, etc.)
+
+Ask AT MOST 4 concise, high-impact questions with clickable options. If the brief is already detailed and clear, return "ready": true with an empty "questions" array.
+
+Return strict JSON:
+{{
+  "ready": true | false,
+  "summary": "1-2 sentence summary of how you understand the brief",
+  "questions": [
+    {{
+      "id": "snake_case_id",
+      "question": "Short clear question",
+      "why": "Brief 5-8 word reason why this helps",
+      "type": "single" | "multi" | "text",
+      "options": ["Option 1", "Option 2", "Option 3"]
+    }}
+  ]
+}}"""
+    user_prompt = f"""Brief:
+{prompt}
+
+Requested videos: {video_count}
+Target scenes per video: {target_scenes}
+
+Uploaded assets:
+{_summarize_assets(assets)}
+
+Previous answers (if any):
+{_format_answers(prior_answers)}"""
+    raw = _openai_json(sys_prompt, user_prompt)
+    qs = raw.get("questions") if isinstance(raw.get("questions"), list) else []
+    cleaned_qs = []
+    for i, q in enumerate(qs[:4]):
+        if not isinstance(q, dict) or not q.get("question"):
+            continue
+        qtype = str(q.get("type") or "single").lower()
+        if qtype not in ("single", "multi", "text"):
+            qtype = "single"
+        opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()][:5]
+        if qtype in ("single", "multi") and not opts:
+            qtype = "text"
+        cleaned_qs.append({
+            "id": re.sub(r"[^a-zA-Z0-9_]", "_", str(q.get("id") or f"q{i + 1}")),
+            "question": str(q["question"]).strip(),
+            "why": str(q.get("why") or "").strip(),
+            "type": qtype,
+            "options": opts,
+        })
+    return {
+        "ready": bool(raw.get("ready")) or len(cleaned_qs) == 0,
+        "summary": str(raw.get("summary") or "").strip(),
+        "questions": cleaned_qs,
+    }
+
+
+def _resolve_asset_choice(choice: str | None, asset_map: dict[str, dict]) -> dict | None:
+    if not choice:
+        return None
+    if choice in asset_map:
+        return asset_map[choice]
+    low = str(choice).lower().strip()
+    for a in asset_map.values():
+        if a.get("name", "").lower() == low:
+            return a
+    return None
+
+
+def generate_batch_from_brief(
+    prompt: str,
+    brand_id: str = "constructief",
+    assets: list[dict] | None = None,
+    answers: dict | None = None,
+    video_count: int = 1,
+    target_scenes: int = 5,
+    audio_file: str | None = None,
+) -> list[dict]:
+    """Generate 1 or N distinct, cohesive Reel specs from a brief, uploaded assets, and Q&A answers."""
+    ensure_dirs()
+    brand = load_brand(brand_id)
+    assets = assets or []
+    asset_map = {str(a["id"]): a for a in assets if a.get("id") and a.get("path")}
+    has_photo = any(a.get("kind", asset_kind(a.get("name", ""))) == "image" for a in assets)
+    has_video = any(a.get("kind", asset_kind(a.get("name", ""))) == "video" for a in assets)
+    video_count = max(1, min(6, int(video_count or 1)))
+    target_scenes = max(3, min(7, int(target_scenes or 5)))
+
+    asset_ids = [a["id"] for a in assets if a.get("id")]
+    sys_prompt = _schema_instructions(brand, has_photo=has_photo, has_video=has_video)
+    user_prompt = f"""Create {video_count} distinct, high-impact Instagram Reel(s) ({target_scenes} scenes each, ~18-24 seconds each) for this brief:
+
+{prompt}
+
+Clarifying answers from user:
+{_format_answers(answers)}
+
+Available uploaded assets (reference them by their exact "asset_id" field on any scene with background "photo" or "video", or on the reel's "background_asset_id"):
+{_summarize_assets(assets)}
+
+Return STRICT JSON with this exact shape:
+{{
+  "reels": [
+    {{
+      "title": "short distinct title",
+      "caption": "Instagram caption in {brand.get('language', 'nl')} (2-4 crisp sentences + CTA pointing to link in bio)",
+      "hashtags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
+      "background_asset_id": {json.dumps(asset_ids[0]) if asset_ids else "null"},
+      "scenes": [ ... {target_scenes} scene objects (optional "background_asset_id" per scene) ... ]
+    }}
+  ]
+}}
+If generating multiple reels, make every reel cover a genuinely DIFFERENT angle/topic/hook while staying on-brand."""
+
+    raw = _openai_json(sys_prompt, user_prompt)
+    raw_reels = raw.get("reels")
+    if not raw_reels and raw.get("scenes"):
+        raw_reels = [raw]
+    if not raw_reels:
+        raise RuntimeError("LLM returned no reels")
+
+    created_specs: list[dict] = []
+    batch_tag = uuid.uuid4().hex[:6]
+    for r_idx, raw_r in enumerate(raw_reels[:video_count]):
+        rid = f"reel-{batch_tag}-{r_idx + 1}" if video_count > 1 else f"reel-{uuid.uuid4().hex[:8]}"
+        staged_by_id: dict[str, str] = {}
+
+        def _stage_id(aid: str | None) -> tuple[str | None, str | None]:
+            a = _resolve_asset_choice(aid, asset_map)
+            if not a:
+                return None, None
+            key = str(a["id"])
+            if key not in staged_by_id:
+                staged_by_id[key] = _stage_asset(rid, a["path"], f"u_{key[:8]}")
+            return staged_by_id[key], a.get("kind", asset_kind(a.get("path", "")))
+
+        reel_bg_rel, reel_bg_kind = _stage_id(raw_r.get("background_asset_id"))
+        if not reel_bg_rel and asset_ids:
+            # Pick a rotating uploaded visual as default backdrop if user uploaded assets
+            reel_bg_rel, reel_bg_kind = _stage_id(asset_ids[r_idx % len(asset_ids)])
+
+        scenes = []
+        for s_idx, s_raw in enumerate((raw_r.get("scenes") or [])[:7]):
+            s_bg_rel, s_bg_kind = _stage_id(s_raw.get("background_asset_id"))
+            default_mode = ("video" if reel_bg_kind == "video" else "photo") if reel_bg_rel else None
+            sc = normalize_scene(s_raw, s_idx, default_bg=default_mode)
+            if s_bg_rel:
+                sc["backgroundAsset"] = s_bg_rel
+                sc["background"] = "video" if s_bg_kind == "video" else "photo"
+            elif sc["background"] in ("photo", "video"):
+                if reel_bg_rel:
+                    sc["backgroundAsset"] = reel_bg_rel
+                    sc["background"] = "video" if reel_bg_kind == "video" else "photo"
+                else:
+                    sc["background"] = "blueprint"
+            scenes.append(sc)
+
+        hashtags = [
+            h if str(h).startswith("#") else f"#{h}"
+            for h in (raw_r.get("hashtags") or brand.get("default_hashtags", []))
+        ]
+        caption = (raw_r.get("caption") or "").strip()
+        if hashtags and not any(tag in caption for tag in hashtags[:2]):
+            caption = f"{caption}\n\n{' '.join(hashtags[:8])}".strip()
+
+        spec: dict[str, Any] = {
+            "id": rid,
+            "title": str(raw_r.get("title") or f"Reel {r_idx + 1}").strip(),
+            "prompt": prompt,
+            "answers": answers or {},
+            "batch_id": batch_tag if video_count > 1 else None,
+            "fps": 30,
+            "width": 1080,
+            "height": 1920,
+            "brand": {
+                "id": brand["id"],
+                "name": brand["name"],
+                "handle": brand.get("handle", ""),
+                "website": brand.get("website", ""),
+                "cta_footer": brand.get("cta_footer", ""),
+                "language": brand.get("language", "nl"),
+                "palette": brand["palette"],
+                "default_cta_label": brand.get("default_cta_label", "Meer info"),
+            },
+            "caption": caption,
+            "hashtags": hashtags[:12],
+            "showSafeZones": False,
+            "scenes": scenes,
+            "created_at": iso(now_utc()),
+            "updated_at": iso(now_utc()),
+        }
+        if reel_bg_rel:
+            spec["backgroundAsset"] = reel_bg_rel
+        if audio_file:
+            spec["audioAsset"] = _stage_asset(rid, audio_file, "audio")
+            spec["audioVolume"] = 0.9
+
+        save_spec(rid, spec)
+        created_specs.append(spec)
+
+    return created_specs
+
+
+def apply_change_request(
+    reel_id: str,
+    instruction: str,
+    available_assets: list[dict] | None = None,
+) -> dict:
+    """Conversational change handler: edits ONLY what the user requested across scenes,
+    caption, or uploaded backgrounds, snapshots history, and explains what changed."""
+    spec = load_spec(reel_id)
+    brand = load_brand(spec["brand"]["id"])
+    available_assets = available_assets or []
+    asset_map = {str(a["id"]): a for a in available_assets if a.get("id") and a.get("path")}
+    has_photo = bool(spec.get("backgroundAsset")) or any(a.get("kind") == "image" for a in available_assets)
+    has_video = any(a.get("kind") == "video" for a in available_assets)
+
+    sys_prompt = _schema_instructions(brand, has_photo=has_photo, has_video=has_video) + f"""
+
+You are now acting as a conversational Reel editor revising an EXISTING Reel.
+Only change what the user actually asked for. Leave untouched scenes untouched.
+
+Return STRICT JSON:
+{{
+  "summary": "Friendly 1-sentence explanation of exactly what you changed",
+  "scene_updates": [
+    {{ "index": 0, "scene": {{ ...full replacement scene object... }} }}
+  ],
+  "replace_all_scenes": false,
+  "new_scenes": null,
+  "caption": null,
+  "hashtags": null,
+  "global_background_asset_id": null
+}}
+For scene backgrounds using an uploaded asset, include "background_asset_id": "<id>" inside that scene object.
+Only set "caption" / "hashtags" if the user asked to change the caption."""
+
+    user_prompt = f"""Current Reel title: {spec.get('title')}
+Current caption: {spec.get('caption', '')}
+Current scenes (0-indexed):
+{json.dumps(spec.get('scenes', []), indent=2, ensure_ascii=False)}
+
+Available uploaded assets:
+{_summarize_assets(available_assets)}
+
+USER CHANGE REQUEST:
+{instruction}"""
+
+    raw = _openai_json(sys_prompt, user_prompt)
+    changed = False
+    changed_scenes: list[int] = []
+    scenes = list(spec.get("scenes", []))
+    snapshot_taken = False
+
+    def _ensure_snapshot():
+        nonlocal snapshot_taken
+        if not snapshot_taken:
+            _snapshot_history(reel_id, load_spec(reel_id), note=f"before chat edit: {instruction[:55]}")
+            snapshot_taken = True
+
+    def _apply_asset_to_scene(s_raw: dict, sc: dict):
+        aid = s_raw.get("background_asset_id")
+        a = _resolve_asset_choice(aid, asset_map)
+        if a:
+            rel = _stage_asset(reel_id, a["path"], f"u_{str(a['id'])[:8]}")
+            sc["backgroundAsset"] = rel
+            sc["background"] = "video" if a.get("kind", asset_kind(a["path"])) == "video" else "photo"
+
+    if raw.get("global_background_asset_id"):
+        a = _resolve_asset_choice(raw["global_background_asset_id"], asset_map)
+        if a:
+            _ensure_snapshot()
+            rel = _stage_asset(reel_id, a["path"], f"u_{str(a['id'])[:8]}")
+            spec["backgroundAsset"] = rel
+            mode = "video" if a.get("kind", asset_kind(a["path"])) == "video" else "photo"
+            for sc in scenes:
+                sc["backgroundAsset"] = rel
+                sc["background"] = mode
+            changed = True
+
+    if raw.get("replace_all_scenes") and isinstance(raw.get("new_scenes"), list) and raw["new_scenes"]:
+        _ensure_snapshot()
+        default_bg = "video" if (spec.get("backgroundAsset") and asset_kind(spec["backgroundAsset"]) == "video") else ("photo" if spec.get("backgroundAsset") else None)
+        new_list = []
+        for idx, s_raw in enumerate(raw["new_scenes"][:7]):
+            sc = normalize_scene(s_raw, idx, default_bg=default_bg)
+            _apply_asset_to_scene(s_raw, sc)
+            new_list.append(sc)
+        scenes = new_list
+        changed_scenes = list(range(len(scenes)))
+        changed = True
+    elif isinstance(raw.get("scene_updates"), list) and raw["scene_updates"]:
+        default_bg = "video" if (spec.get("backgroundAsset") and asset_kind(spec["backgroundAsset"]) == "video") else ("photo" if spec.get("backgroundAsset") else None)
+        for upd in raw["scene_updates"]:
+            if not isinstance(upd, dict) or not isinstance(upd.get("scene"), dict):
+                continue
+            idx = int(upd.get("index", -1))
+            if not (0 <= idx < len(scenes)):
+                continue
+            _ensure_snapshot()
+            s_raw = dict(upd["scene"])
+            s_raw["id"] = scenes[idx].get("id") or f"s{idx + 1}"
+            sc = normalize_scene(s_raw, idx, default_bg=default_bg)
+            # Keep previous per-scene asset if none specified and background is photo/video
+            if "backgroundAsset" not in sc and scenes[idx].get("backgroundAsset") and sc["background"] in ("photo", "video"):
+                sc["backgroundAsset"] = scenes[idx]["backgroundAsset"]
+            _apply_asset_to_scene(s_raw, sc)
+            scenes[idx] = sc
+            changed_scenes.append(idx)
+            changed = True
+
+    changed_caption = False
+    if isinstance(raw.get("caption"), str) and raw["caption"].strip():
+        _ensure_snapshot()
+        spec["caption"] = raw["caption"].strip()
+        changed_caption = True
+        changed = True
+    if isinstance(raw.get("hashtags"), list) and raw["hashtags"]:
+        _ensure_snapshot()
+        spec["hashtags"] = [h if str(h).startswith("#") else f"#{h}" for h in raw["hashtags"][:12]]
+        changed_caption = True
+        changed = True
+
+    spec["scenes"] = scenes
+    if changed:
+        save_spec(reel_id, spec)
+
+    return {
+        "spec": spec,
+        "changed": changed,
+        "changed_scenes": changed_scenes,
+        "changed_caption": changed_caption,
+        "summary": str(raw.get("summary") or ("Updated your Reel." if changed else "No changes needed.")),
+    }
+
+
+def compute_batch_slots(
+    count: int,
+    account: str | None = None,
+    start_date: str | None = None,
+    time_hhmm: str = "19:05",
+    every_days: int = 2,
+) -> list[dict]:
+    """Compute previewable schedule slots for 1 or N videos in the account timezone."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from ig_common import load_accounts, resolve_publish_at
+
+    tz = "Europe/Brussels"
+    if account:
+        accts = load_accounts()
+        if account in accts and accts[account].get("timezone"):
+            tz = accts[account]["timezone"]
+    else:
+        try:
+            accts = load_accounts()
+            if accts:
+                first = next(iter(accts.values()))
+                tz = first.get("timezone") or tz
+        except SystemExit:
+            pass
+
+    zone = ZoneInfo(tz)
+    if start_date:
+        base_day = datetime.strptime(start_date, "%Y-%m-%d").date()
+    else:
+        base_day = datetime.now(zone).date() + timedelta(days=1)
+
+    step = max(1, int(every_days or 2))
+    slots = []
+    for i in range(max(1, count)):
+        d = base_day + timedelta(days=i * step)
+        utc_dt = resolve_publish_at(d.strftime("%Y-%m-%d"), time_hhmm, tz)
+        local_dt = utc_dt.astimezone(zone)
+        slots.append({
+            "index": i,
+            "date": local_dt.strftime("%Y-%m-%d"),
+            "at": local_dt.strftime("%H:%M"),
+            "timezone": tz,
+            "display": local_dt.strftime("%a %d %b %Y · %H:%M ") + tz,
+            "utc": iso(utc_dt),
+        })
+    return slots
 
 
 # ---- Rendering & QA contact sheet ---------------------------------------

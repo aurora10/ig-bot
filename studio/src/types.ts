@@ -7,7 +7,7 @@ export type SceneType =
   | "bento_grid"
   | "cta_outro";
 
-export type BackgroundMode = "blueprint" | "photo" | "beams";
+export type BackgroundMode = "blueprint" | "photo" | "video" | "beams";
 
 export interface BrandPalette {
   bg: string;

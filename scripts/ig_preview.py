@@ -1,38 +1,56 @@
 #!/usr/bin/env python3
-"""Local web UI to preview Reels, toggle IG safe zones, redo single scenes,
-edit captions/fields, undo revisions, and approve to draft/queue.
+"""Local Web GUI backend for IG Reel Studio.
+
+Full end-to-end workflow:
+  1. Write a detailed prompt + upload photos/videos/audio (for 1 or N Reels)
+  2. Answer smart clarifying questions if anything is unclear
+  3. Preview rendered 9:16 Reel(s) with IG safe-zone overlay + ask for changes
+     conversationally or edit individual scenes (with version history & undo)
+  4. Approve and schedule 1 or many videos (drafts, auto-spaced series, custom dates, or now)
 
 Usage:
+  ./ig gui [--port 8765]
   ./ig preview [REEL_ID] [--port 8765]
 """
 import argparse
+import json
 import os
+import queue
+import re
+import shutil
 import threading
 import time
+import uuid
 import webbrowser
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request, send_file
+from werkzeug.utils import secure_filename
 
 import ig_reel
-from ig_common import load_accounts, log
+from ig_common import atomic_write_json, dirs, iso, load_accounts, now_utc, read_json, log
+from ig_store import list_jobs
 
 app = Flask(__name__)
-RENDER_LOCKS: dict[str, threading.Lock] = {}
-RENDER_STATE: dict[str, dict] = {}
-STATE_LOCK = threading.Lock()
+app.config["MAX_CONTENT_LENGTH"] = 250 * 1024 * 1024  # 250 MB upload cap
 
+UI_PATH = Path(__file__).resolve().parent / "studio_ui.html"
+ALLOWED_EXTS = {
+    ".jpg", ".jpeg", ".png", ".webp",
+    ".mp4", ".mov", ".m4v", ".webm",
+    ".mp3", ".wav", ".m4a", ".aac",
+}
 
-def _lock_for(reel_id: str) -> threading.Lock:
-    with STATE_LOCK:
-        if reel_id not in RENDER_LOCKS:
-            RENDER_LOCKS[reel_id] = threading.Lock()
-        return RENDER_LOCKS[reel_id]
+# Serialized render queue so batch renders never thrash RAM/CPU
+_RENDER_QUEUE: "queue.Queue[tuple[str, bool]]" = queue.Queue()
+_RENDER_STATE: dict[str, dict] = {}
+_STATE_LOCK = threading.Lock()
+_WORKER_STARTED = False
 
 
 def _set_render_state(reel_id: str, status: str, message: str = ""):
-    with STATE_LOCK:
-        RENDER_STATE[reel_id] = {
+    with _STATE_LOCK:
+        _RENDER_STATE[reel_id] = {
             "status": status,
             "message": message,
             "ts": time.time(),
@@ -40,846 +58,299 @@ def _set_render_state(reel_id: str, status: str, message: str = ""):
 
 
 def _get_render_state(reel_id: str) -> dict:
-    with STATE_LOCK:
-        return RENDER_STATE.get(reel_id, {"status": "idle", "message": ""})
+    with _STATE_LOCK:
+        return _RENDER_STATE.get(reel_id, {"status": "idle", "message": ""})
 
 
-def _render_async(reel_id: str):
-    lk = _lock_for(reel_id)
-    if not lk.acquire(blocking=False):
-        return False
-
-    def _run():
+def _render_worker():
+    while True:
+        reel_id, safe_zones = _RENDER_QUEUE.get()
         try:
-            _set_render_state(reel_id, "rendering", "Rendering video & contact sheet...")
-            ig_reel.render_reel(reel_id)
-            _set_render_state(reel_id, "done", "Render complete")
+            _set_render_state(reel_id, "rendering", "Rendering MP4 & contact sheet...")
+            res = ig_reel.render_reel(reel_id, show_safe_zones=safe_zones)
+            mb = res["stats"]["bytes"] / 1e6
+            dur = res["stats"]["duration"]
+            _set_render_state(reel_id, "done", f"Ready ({mb:.1f} MB · {dur:.1f}s)")
         except Exception as e:
             _set_render_state(reel_id, "error", str(e))
         finally:
-            lk.release()
+            _RENDER_QUEUE.task_done()
 
-    threading.Thread(target=_run, daemon=True).start()
+
+def _enqueue_render(reel_id: str, safe_zones: bool = False):
+    global _WORKER_STARTED
+    with _STATE_LOCK:
+        if not _WORKER_STARTED:
+            threading.Thread(target=_render_worker, daemon=True).start()
+            _WORKER_STARTED = True
+        cur = _RENDER_STATE.get(reel_id, {})
+        if cur.get("status") in ("queued", "rendering"):
+            return False
+        _RENDER_STATE[reel_id] = {
+            "status": "queued",
+            "message": "Queued for rendering...",
+            "ts": time.time(),
+        }
+    _RENDER_QUEUE.put((reel_id, safe_zones))
     return True
 
 
-HTML = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>IG Reel Preview & Editor</title>
-<style>
-  :root {
-    --bg: #0b0f14;
-    --panel: #131a22;
-    --panel-2: #1a232e;
-    --border: rgba(244,239,230,0.12);
-    --text: #f4efe6;
-    --muted: #98a6b5;
-    --accent: #e5a54b;
-    --accent-2: #5bb4b6;
-    --danger: #e06c65;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-    font-size: 14px;
-    line-height: 1.45;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 14px 22px;
-    border-bottom: 1px solid var(--border);
-    background: #0f151c;
-    position: sticky;
-    top: 0;
-    z-index: 30;
-  }
-  header .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    font-size: 13px;
-  }
-  header .dot {
-    width: 10px;
-    height: 10px;
-    background: var(--accent);
-    transform: rotate(45deg);
-    border-radius: 2px;
-  }
-  .top-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  select, input, textarea {
-    background: #0d1218;
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 8px 10px;
-    font-family: inherit;
-    font-size: 13px;
-  }
-  select:focus, input:focus, textarea:focus {
-    outline: none;
-    border-color: var(--accent);
-  }
-  button {
-    cursor: pointer;
-    border: 1px solid var(--border);
-    background: var(--panel-2);
-    color: var(--text);
-    border-radius: 8px;
-    padding: 8px 13px;
-    font-size: 13px;
-    font-weight: 600;
-    transition: 0.15s ease;
-  }
-  button:hover:not(:disabled) { border-color: var(--accent); }
-  button:disabled { opacity: 0.45; cursor: not-allowed; }
-  button.primary {
-    background: var(--accent);
-    color: #11161c;
-    border-color: var(--accent);
-  }
-  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
-  button.danger { border-color: rgba(224,108,101,0.5); color: #f6b0ab; }
+# ---- Uploaded Asset Library ----------------------------------------------
 
-  .layout {
-    display: grid;
-    grid-template-columns: 370px 1fr;
-    gap: 20px;
-    padding: 20px;
-    max-width: 1460px;
-    margin: 0 auto;
-    align-items: start;
-  }
-  @media (max-width: 980px) {
-    .layout { grid-template-columns: 1fr; }
-  }
+def _uploads_dir() -> Path:
+    d = ig_reel.reels_root() / "_uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 16px;
-    margin-bottom: 16px;
-  }
-  .card h3 {
-    margin: 0 0 12px 0;
-    font-size: 13px;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--muted);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
 
-  .player-wrap {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 9 / 16;
-    background: #070a0d;
-    border-radius: 16px;
-    overflow: hidden;
-    border: 1px solid var(--border);
-  }
-  .player-wrap video {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-  .safe-overlay {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    display: none;
-  }
-  .safe-overlay.on { display: block; }
-  .sz-top {
-    position: absolute; top: 0; left: 0; right: 0; height: 9.9%;
-    background: rgba(255,70,70,0.22); border-bottom: 1px dashed rgba(255,110,110,0.85);
-    display: flex; align-items: flex-end; justify-content: center; font-size: 10px; padding-bottom: 4px; color: #fff; font-weight: 700;
-  }
-  .sz-bottom {
-    position: absolute; bottom: 0; left: 0; right: 0; height: 17.7%;
-    background: rgba(255,70,70,0.22); border-top: 1px dashed rgba(255,110,110,0.85);
-    display: flex; align-items: flex-start; justify-content: center; font-size: 10px; padding-top: 5px; color: #fff; font-weight: 700;
-  }
-  .sz-right {
-    position: absolute; top: 9.9%; bottom: 17.7%; right: 0; width: 11.1%;
-    background: rgba(255,70,70,0.22); border-left: 1px dashed rgba(255,110,110,0.85);
-    display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 10px; padding-bottom: 12px; font-size: 11px; color: #fff;
-  }
+def _manifest_path() -> Path:
+    return _uploads_dir() / "manifest.json"
 
-  .player-controls {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 10px;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  label.toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
-    cursor: pointer;
-  }
 
-  .status-bar {
-    padding: 9px 12px;
-    border-radius: 9px;
-    font-size: 12px;
-    margin-bottom: 12px;
-    display: none;
-  }
-  .status-bar.show { display: block; }
-  .status-bar.rendering { background: rgba(229,165,75,0.16); border: 1px solid var(--accent); color: var(--accent); }
-  .status-bar.done { background: rgba(91,180,182,0.16); border: 1px solid var(--accent-2); color: #8be0e2; }
-  .status-bar.error { background: rgba(224,108,101,0.16); border: 1px solid var(--danger); color: #f6b0ab; }
+def _load_assets() -> list[dict]:
+    data = read_json(_manifest_path(), [])
+    if not isinstance(data, list):
+        return []
+    return [a for a in data if a.get("path") and Path(a["path"]).exists()]
 
-  .scene-card {
-    background: #0f151c;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px;
-    margin-bottom: 12px;
-  }
-  .scene-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 10px;
-  }
-  .pill {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 99px;
-    background: rgba(229,165,75,0.16);
-    color: var(--accent);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-  .pill.teal { background: rgba(91,180,182,0.16); color: var(--accent-2); }
-  .scene-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-  .scene-grid .full { grid-column: 1 / -1; }
-  .field label {
-    display: block;
-    font-size: 11px;
-    color: var(--muted);
-    margin-bottom: 3px;
-  }
-  .field input, .field select, .field textarea { width: 100%; }
-  .redo-row {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-    padding-top: 10px;
-    border-top: 1px dashed var(--border);
-  }
-  .redo-row input { flex: 1; }
-  .contact-sheet {
-    width: 100%;
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    display: block;
-  }
-  .approve-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
-  .history-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 150px;
-    overflow-y: auto;
-  }
-  .history-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border-radius: 8px;
-    background: #0d1218;
-    border: 1px solid var(--border);
-    font-size: 12px;
-  }
-  .create-modal {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(5,8,12,0.75);
-    z-index: 60;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-  }
-  .create-modal.open { display: flex; }
-  .create-box {
-    width: min(560px, 100%);
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 20px;
-  }
-</style>
-</head>
-<body>
 
-<header>
-  <div class="brand"><div class="dot"></div><span>IG REEL STUDIO</span></div>
-  <div class="top-actions">
-    <select id="reelSelect" onchange="selectReel(this.value)"></select>
-    <button onclick="openCreate()">+ New Reel from Prompt</button>
-    <button onclick="undoReel()">Undo</button>
-    <button onclick="triggerRender()">Re-render</button>
-  </div>
-</header>
+def _save_assets(assets: list[dict]):
+    atomic_write_json(_manifest_path(), assets)
 
-<div class="layout">
-  <!-- LEFT: Video Preview & Approve -->
-  <div>
-    <div id="statusBar" class="status-bar"></div>
-    <div class="card">
-      <h3>
-        <span>Preview (9:16)</span>
-        <span id="reelMeta" style="font-weight:500;"></span>
-      </h3>
-      <div class="player-wrap">
-        <video id="videoPlayer" controls loop playsinline></video>
-        <div id="safeOverlay" class="safe-overlay">
-          <div class="sz-top">IG TOP UI</div>
-          <div class="sz-right"><span>♥</span><span>💬</span><span>↗</span><span>⋮</span></div>
-          <div class="sz-bottom">CAPTION / HANDLE / AUDIO</div>
-        </div>
-      </div>
-      <div class="player-controls">
-        <label class="toggle">
-          <input type="checkbox" id="szToggle" onchange="toggleSafeZones(this.checked)" />
-          Show IG Safe Zones
-        </label>
-        <a id="downloadLink" href="#" download style="color:var(--accent);font-size:12px;text-decoration:none;">Download MP4</a>
-      </div>
-    </div>
 
-    <div class="card">
-      <h3>Approve & Send to Publisher</h3>
-      <div class="approve-grid">
-        <div class="field">
-          <label>Account</label>
-          <select id="approveAccount"></select>
-        </div>
-        <div class="field">
-          <label>Action</label>
-          <select id="approveMode" onchange="updateScheduleFields()">
-            <option value="draft">Save as Draft</option>
-            <option value="at">Schedule (Date & Time)</option>
-            <option value="now">Publish Now (Next Pass)</option>
-          </select>
-        </div>
-        <div class="field" id="schedDateWrap" style="display:none;">
-          <label>Date (optional)</label>
-          <input id="approveDate" type="date" />
-        </div>
-        <div class="field" id="schedTimeWrap" style="display:none;">
-          <label>Time (HH:MM)</label>
-          <input id="approveAt" type="time" value="19:05" />
-        </div>
-      </div>
-      <button class="primary" style="width:100%;" onclick="approveReel()">Approve & Queue Reel</button>
-      <div id="approveMsg" style="font-size:12px;margin-top:8px;color:var(--accent-2);white-space:pre-wrap;"></div>
-    </div>
-
-    <div class="card">
-      <h3>Version History</h3>
-      <div id="historyList" class="history-list"></div>
-    </div>
-  </div>
-
-  <!-- RIGHT: Scenes, Redo, Caption, Contact Sheet -->
-  <div>
-    <div class="card">
-      <h3>
-        <span>Instagram Caption</span>
-        <button onclick="redoCaption()">Redo Caption (AI)</button>
-      </h3>
-      <textarea id="captionBox" rows="4" style="width:100%;margin-bottom:8px;"></textarea>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <input id="captionInstr" placeholder="Optional caption instruction (e.g. shorter, stronger hook)..." style="flex:1;" />
-        <button onclick="saveCaption()">Save Caption</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>
-        <span>Scenes (Edit or Redo Any Single Scene)</span>
-        <span id="sceneSummary" style="font-weight:500;"></span>
-      </h3>
-      <div id="scenesContainer"></div>
-    </div>
-
-    <div class="card">
-      <h3>Scene Contact Sheet</h3>
-      <img id="contactSheet" class="contact-sheet" alt="Contact sheet" />
-    </div>
-  </div>
-</div>
-
-<!-- Create from Prompt modal -->
-<div id="createModal" class="create-modal">
-  <div class="create-box">
-    <h3 style="margin-top:0;color:var(--accent);letter-spacing:0.08em;text-transform:uppercase;font-size:13px;">Create Reel from Prompt</h3>
-    <div class="field" style="margin-bottom:10px;">
-      <label>Detailed Prompt</label>
-      <textarea id="newPrompt" rows="5" placeholder="Describe the topic, key facts/numbers, target audience, angle, and CTA..."></textarea>
-    </div>
-    <div class="scene-grid">
-      <div class="field">
-        <label>Brand</label>
-        <select id="newBrand"></select>
-      </div>
-      <div class="field">
-        <label>Number of Scenes</label>
-        <input id="newScenes" type="number" min="3" max="7" value="5" />
-      </div>
-      <div class="field full">
-        <label>Optional Background Image Path (on this machine)</label>
-        <input id="newBg" placeholder="e.g. inbox/magnific_construction-site_UPqSs7twny.png" />
-      </div>
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
-      <button onclick="closeCreate()">Cancel</button>
-      <button class="primary" onclick="createFromPrompt()">Generate & Render</button>
-    </div>
-  </div>
-</div>
-
-<script>
-const INITIAL_REEL = __INITIAL_REEL__;
-let currentReelId = null;
-let currentSpec = null;
-let availableIcons = [];
-let availableTypes = ["hero_hook","stat_showcase","icon_list","step_timeline","comparison","bento_grid","cta_outro"];
-let pollTimer = null;
-
-function esc(s) {
-  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-}
-
-function showStatus(kind, msg) {
-  const bar = document.getElementById("statusBar");
-  bar.className = "status-bar show " + kind;
-  bar.textContent = msg;
-}
-function hideStatus() {
-  document.getElementById("statusBar").className = "status-bar";
-}
-
-function toggleSafeZones(on) {
-  document.getElementById("safeOverlay").classList.toggle("on", on);
-}
-
-function updateScheduleFields() {
-  const m = document.getElementById("approveMode").value;
-  document.getElementById("schedDateWrap").style.display = m === "at" ? "block" : "none";
-  document.getElementById("schedTimeWrap").style.display = m === "at" ? "block" : "none";
-}
-
-async function api(url, opts={}) {
-  const r = await fetch(url, {
-    headers: {"Content-Type": "application/json"},
-    ...opts
-  });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
-  return data;
-}
-
-async function init() {
-  const meta = await api("/api/meta");
-  availableIcons = meta.icons;
-  availableTypes = meta.scene_types;
-
-  const acctSel = document.getElementById("approveAccount");
-  acctSel.innerHTML = meta.accounts.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
-  const brandSel = document.getElementById("newBrand");
-  brandSel.innerHTML = meta.brands.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join("");
-
-  await refreshList(INITIAL_REEL);
-}
-
-async function refreshList(preferId) {
-  const data = await api("/api/reels");
-  const sel = document.getElementById("reelSelect");
-  if (!data.reels.length) {
-    sel.innerHTML = `<option value="">(no reels yet)</option>`;
-    return;
-  }
-  sel.innerHTML = data.reels.map(r =>
-    `<option value="${esc(r.id)}">${esc(r.id)} — ${esc(r.title)} (${r.duration_sec}s)</option>`
-  ).join("");
-  const target = (preferId && data.reels.some(r => r.id === preferId)) ? preferId : data.reels[0].id;
-  sel.value = target;
-  await selectReel(target);
-}
-
-async function selectReel(id) {
-  if (!id) return;
-  currentReelId = id;
-  const data = await api(`/api/reels/${encodeURIComponent(id)}`);
-  currentSpec = data.spec;
-  renderSpec(data);
-  startPolling();
-}
-
-function renderSpec(data) {
-  const spec = data.spec;
-  const totalSec = spec.scenes.reduce((a,s) => a + Number(s.durationSec || 3.5), 0).toFixed(1);
-  document.getElementById("reelMeta").textContent = `${totalSec}s · ${spec.scenes.length} scenes`;
-  document.getElementById("sceneSummary").textContent = `${spec.title}`;
-  document.getElementById("captionBox").value = spec.caption || "";
-
-  const bust = Date.now();
-  const vid = document.getElementById("videoPlayer");
-  if (data.rendered) {
-    vid.src = `/api/reels/${encodeURIComponent(spec.id)}/video?t=${bust}`;
-    document.getElementById("downloadLink").href = `/api/reels/${encodeURIComponent(spec.id)}/video?download=1`;
-    document.getElementById("downloadLink").style.display = "inline";
-  } else {
-    vid.removeAttribute("src");
-    document.getElementById("downloadLink").style.display = "none";
-  }
-  const sheet = document.getElementById("contactSheet");
-  if (data.has_contact_sheet) {
-    sheet.src = `/api/reels/${encodeURIComponent(spec.id)}/contact-sheet?t=${bust}`;
-    sheet.style.display = "block";
-  } else {
-    sheet.style.display = "none";
-  }
-
-  const cont = document.getElementById("scenesContainer");
-  cont.innerHTML = spec.scenes.map((s, i) => `
-    <div class="scene-card" id="scene-${i}">
-      <div class="scene-head">
-        <div>
-          <span class="pill">Scene ${i+1}</span>
-          <span class="pill teal" style="margin-left:6px;">${esc(s.type)}</span>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <button onclick="saveScene(${i})">Save & Re-render</button>
-        </div>
-      </div>
-      <div class="scene-grid">
-        <div class="field">
-          <label>Template Type</label>
-          <select id="sc-type-${i}">
-            ${availableTypes.map(t => `<option value="${t}" ${s.type===t?'selected':''}>${t}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field">
-          <label>Background</label>
-          <select id="sc-bg-${i}">
-            ${["blueprint","beams","photo"].map(b => `<option value="${b}" ${s.background===b?'selected':''}>${b}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field">
-          <label>Duration (sec)</label>
-          <input id="sc-dur-${i}" type="number" step="0.2" min="2" max="8" value="${esc(s.durationSec)}" />
-        </div>
-        <div class="field">
-          <label>Icon (Lucide)</label>
-          <select id="sc-icon-${i}">
-            ${availableIcons.map(ic => `<option value="${ic}" ${s.icon===ic?'selected':''}>${ic}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field full">
-          <label>Eyebrow</label>
-          <input id="sc-eye-${i}" value="${esc(s.eyebrow || '')}" />
-        </div>
-        <div class="field full">
-          <label>Headline</label>
-          <input id="sc-head-${i}" value="${esc(s.headline || '')}" />
-        </div>
-        <div class="field full">
-          <label>Subheadline</label>
-          <input id="sc-sub-${i}" value="${esc(s.subheadline || '')}" />
-        </div>
-        ${s.items || s.steps || s.left || s.right || s.type === "stat_showcase" ? `
-        <div class="field full">
-          <label>Advanced Scene JSON (items / steps / stat / comparison)</label>
-          <textarea id="sc-json-${i}" rows="4" style="font-family:monospace;font-size:11px;">${esc(JSON.stringify(extractExtra(s), null, 2))}</textarea>
-        </div>` : ""}
-      </div>
-      <div class="redo-row">
-        <input id="redo-in-${i}" placeholder="AI Redo Scene ${i+1}: e.g. 'make headline punchier', 'switch to comparison layout', 'use shield-check icon'..." />
-        <button class="primary" onclick="redoScene(${i})">Redo Scene ${i+1}</button>
-      </div>
-    </div>
-  `).join("");
-
-  const hist = document.getElementById("historyList");
-  if (!data.history.length) {
-    hist.innerHTML = `<div style="color:var(--muted);font-size:12px;">No previous versions yet.</div>`;
-  } else {
-    hist.innerHTML = data.history.map(h => `
-      <div class="history-item">
-        <span><b>v${h.version}</b> · ${esc(h.note || h.saved_at)}</span>
-        <button style="padding:4px 8px;font-size:11px;" onclick="revertTo('${esc(h.file)}')">Restore</button>
-      </div>
-    `).join("");
-  }
-}
-
-function extractExtra(s) {
-  const skip = new Set(["id","type","durationSec","background","eyebrow","headline","subheadline","icon"]);
-  const o = {};
-  for (const [k,v] of Object.entries(s)) { if (!skip.has(k)) o[k] = v; }
-  return o;
-}
-
-async function saveScene(i) {
-  const patch = {
-    type: document.getElementById(`sc-type-${i}`).value,
-    background: document.getElementById(`sc-bg-${i}`).value,
-    durationSec: Number(document.getElementById(`sc-dur-${i}`).value),
-    icon: document.getElementById(`sc-icon-${i}`).value,
-    eyebrow: document.getElementById(`sc-eye-${i}`).value,
-    headline: document.getElementById(`sc-head-${i}`).value,
-    subheadline: document.getElementById(`sc-sub-${i}`).value,
-  };
-  const extraEl = document.getElementById(`sc-json-${i}`);
-  if (extraEl) {
-    try {
-      Object.assign(patch, JSON.parse(extraEl.value));
-    } catch (e) {
-      return showStatus("error", `Invalid JSON in scene ${i+1}: ${e.message}`);
+def _register_asset(src_path: Path, display_name: str | None = None) -> dict:
+    ext = src_path.suffix.lower()
+    aid = f"a-{uuid.uuid4().hex[:8]}"
+    safe = secure_filename(display_name or src_path.name) or f"asset{ext}"
+    if Path(safe).suffix.lower() != ext:
+        safe = Path(safe).stem + ext
+    dest = _uploads_dir() / f"{aid}_{safe}"
+    if src_path.resolve() != dest.resolve():
+        shutil.copy2(src_path, dest)
+    kind = ig_reel.asset_kind(str(dest))
+    item = {
+        "id": aid,
+        "name": display_name or src_path.name,
+        "kind": kind,
+        "size": dest.stat().st_size,
+        "path": str(dest),
+        "created_at": iso(now_utc()),
     }
-  }
-  try {
-    showStatus("rendering", `Saving scene ${i+1} & starting re-render...`);
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/scene/${i}`, {
-      method: "PUT",
-      body: JSON.stringify({ patch, render: true })
-    });
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
+    assets = _load_assets()
+    assets.insert(0, item)
+    _save_assets(assets)
+    return item
 
-async function redoScene(i) {
-  const instr = document.getElementById(`redo-in-${i}`).value.trim();
-  if (!instr) return showStatus("error", "Type what you want changed for this scene.");
-  try {
-    showStatus("rendering", `AI regenerating scene ${i+1}...`);
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/scene/${i}/redo`, {
-      method: "POST",
-      body: JSON.stringify({ instruction: instr, render: true })
-    });
-    await selectReel(currentReelId);
-    showStatus("rendering", `Scene ${i+1} updated — rendering MP4...`);
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
 
-async function saveCaption() {
-  try {
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/caption`, {
-      method: "PUT",
-      body: JSON.stringify({ caption: document.getElementById("captionBox").value })
-    });
-    showStatus("done", "Caption saved.");
-  } catch (e) { showStatus("error", e.message); }
-}
+def _public_asset(a: dict) -> dict:
+    return {
+        "id": a["id"],
+        "name": a["name"],
+        "kind": a["kind"],
+        "size": a.get("size", 0),
+        "created_at": a.get("created_at", ""),
+        "url": f"/api/assets/{a['id']}/file",
+    }
 
-async function redoCaption() {
-  try {
-    showStatus("rendering", "Regenerating caption...");
-    const res = await api(`/api/reels/${encodeURIComponent(currentReelId)}/caption/redo`, {
-      method: "POST",
-      body: JSON.stringify({ instruction: document.getElementById("captionInstr").value.trim() })
-    });
-    document.getElementById("captionBox").value = res.caption;
-    showStatus("done", "Caption regenerated.");
-  } catch (e) { showStatus("error", e.message); }
-}
 
-async function triggerRender() {
-  try {
-    showStatus("rendering", "Rendering Reel...");
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/render`, { method: "POST" });
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
+def _select_assets_by_ids(ids: list[str] | None) -> list[dict]:
+    all_assets = _load_assets()
+    if not ids:
+        return []
+    id_set = set(str(x) for x in ids)
+    return [a for a in all_assets if str(a["id"]) in id_set]
 
-async function undoReel() {
-  try {
-    showStatus("rendering", "Reverting to previous version & re-rendering...");
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/undo`, { method: "POST" });
-    await selectReel(currentReelId);
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
 
-async function revertTo(file) {
-  try {
-    showStatus("rendering", `Restoring ${file} & re-rendering...`);
-    await api(`/api/reels/${encodeURIComponent(currentReelId)}/revert`, {
-      method: "POST",
-      body: JSON.stringify({ file })
-    });
-    await selectReel(currentReelId);
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
-
-async function approveReel() {
-  try {
-    const res = await api(`/api/reels/${encodeURIComponent(currentReelId)}/approve`, {
-      method: "POST",
-      body: JSON.stringify({
-        account: document.getElementById("approveAccount").value,
-        mode: document.getElementById("approveMode").value,
-        date: document.getElementById("approveDate").value || null,
-        at: document.getElementById("approveAt").value || null,
-      })
-    });
-    document.getElementById("approveMsg").textContent = res.output;
-    showStatus("done", "Reel sent to publisher!");
-  } catch (e) {
-    document.getElementById("approveMsg").textContent = "";
-    showStatus("error", e.message);
-  }
-}
-
-function openCreate() { document.getElementById("createModal").classList.add("open"); }
-function closeCreate() { document.getElementById("createModal").classList.remove("open"); }
-
-async function createFromPrompt() {
-  const prompt = document.getElementById("newPrompt").value.trim();
-  if (!prompt) return showStatus("error", "Enter a prompt first.");
-  closeCreate();
-  try {
-    showStatus("rendering", "Planning storyboard with AI...");
-    const res = await api("/api/reels", {
-      method: "POST",
-      body: JSON.stringify({
-        prompt,
-        brand: document.getElementById("newBrand").value,
-        scenes: Number(document.getElementById("newScenes").value || 5),
-        bg: document.getElementById("newBg").value.trim() || null,
-      })
-    });
-    await refreshList(res.id);
-    showStatus("rendering", "Storyboard created — rendering Reel...");
-    startPolling();
-  } catch (e) { showStatus("error", e.message); }
-}
-
-function startPolling() {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    if (!currentReelId) return;
-    try {
-      const st = await api(`/api/reels/${encodeURIComponent(currentReelId)}/status`);
-      if (st.status === "rendering") {
-        showStatus("rendering", st.message || "Rendering...");
-      } else if (st.status === "done") {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        showStatus("done", "Render complete! Preview updated.");
-        const data = await api(`/api/reels/${encodeURIComponent(currentReelId)}`);
-        renderSpec(data);
-      } else if (st.status === "error") {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        showStatus("error", st.message || "Render failed");
-      }
-    } catch (_) {}
-  }, 1500);
-}
-
-init().catch(e => showStatus("error", e.message));
-</script>
-</body>
-</html>
-"""
-
+# ---- Routes: UI & Metadata -----------------------------------------------
 
 @app.get("/")
 def index():
     initial = request.args.get("reel") or app.config.get("INITIAL_REEL") or ""
-    page = HTML.replace("__INITIAL_REEL__", json_escape(initial))
-    return Response(page, mimetype="text/html")
-
-
-def json_escape(s: str) -> str:
-    import json
-    return json.dumps(s)
+    if not UI_PATH.exists():
+        return Response("studio_ui.html missing", status=500)
+    html = UI_PATH.read_text(encoding="utf-8")
+    html = html.replace("__INITIAL_REEL__", json.dumps(initial))
+    return Response(html, mimetype="text/html")
 
 
 @app.get("/api/meta")
 def api_meta():
     try:
-        accts = sorted(load_accounts().keys())
+        accts_raw = load_accounts()
+        accounts = [
+            {"name": k, "timezone": v.get("timezone", "Europe/Brussels")}
+            for k, v in sorted(accts_raw.items())
+        ]
     except SystemExit:
-        accts = []
+        accounts = []
     return jsonify({
         "brands": ig_reel.list_brands(),
-        "accounts": accts,
+        "accounts": accounts,
         "icons": ig_reel.AVAILABLE_ICONS,
         "scene_types": list(ig_reel.SCENE_TYPES),
+        "has_openai_key": bool(os.environ.get("OPENAI_API_KEY")),
+        "openai_model": os.environ.get("OPENAI_MODEL", ""),
     })
 
 
-@app.get("/api/reels")
-def api_reels():
-    return jsonify({"reels": ig_reel.list_reels()})
+# ---- Routes: Uploads & Assets --------------------------------------------
+
+@app.get("/api/assets")
+def api_list_assets():
+    inbox_files = []
+    inbox = dirs()["inbox"]
+    if inbox.exists():
+        for p in sorted(inbox.iterdir()):
+            if p.is_file() and p.suffix.lower() in ALLOWED_EXTS:
+                inbox_files.append({
+                    "name": p.name,
+                    "kind": ig_reel.asset_kind(p.name),
+                    "size": p.stat().st_size,
+                })
+    return jsonify({
+        "assets": [_public_asset(a) for a in _load_assets()],
+        "inbox_files": inbox_files,
+    })
 
 
-@app.post("/api/reels")
-def api_create_reel():
+@app.post("/api/assets/upload")
+def api_upload_assets():
+    files = request.files.getlist("files") or request.files.getlist("file")
+    if not files:
+        return jsonify({"error": "No files uploaded"}), 400
+    created = []
+    errors = []
+    for fh in files:
+        fname = fh.filename or ""
+        ext = Path(fname).suffix.lower()
+        if ext not in ALLOWED_EXTS:
+            errors.append(f"{fname}: unsupported file type ({ext})")
+            continue
+        aid = f"a-{uuid.uuid4().hex[:8]}"
+        safe = secure_filename(fname) or f"upload{ext}"
+        dest = _uploads_dir() / f"{aid}_{safe}"
+        fh.save(str(dest))
+        item = {
+            "id": aid,
+            "name": fname,
+            "kind": ig_reel.asset_kind(str(dest)),
+            "size": dest.stat().st_size,
+            "path": str(dest),
+            "created_at": iso(now_utc()),
+        }
+        assets = _load_assets()
+        assets.insert(0, item)
+        _save_assets(assets)
+        created.append(_public_asset(item))
+    return jsonify({"uploaded": created, "errors": errors})
+
+
+@app.post("/api/assets/import-inbox")
+def api_import_inbox():
+    body = request.get_json(force=True) or {}
+    names = body.get("names") or []
+    inbox = dirs()["inbox"]
+    imported = []
+    for name in names:
+        safe = Path(str(name)).name
+        p = inbox / safe
+        if p.exists() and p.is_file() and p.suffix.lower() in ALLOWED_EXTS:
+            item = _register_asset(p, display_name=safe)
+            imported.append(_public_asset(item))
+    return jsonify({"imported": imported})
+
+
+@app.delete("/api/assets/<aid>")
+def api_delete_asset(aid):
+    assets = _load_assets()
+    kept = []
+    removed = False
+    for a in assets:
+        if a["id"] == aid:
+            removed = True
+            try:
+                Path(a["path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            kept.append(a)
+    if removed:
+        _save_assets(kept)
+    return jsonify({"ok": removed})
+
+
+@app.get("/api/assets/<aid>/file")
+def api_asset_file(aid):
+    for a in _load_assets():
+        if a["id"] == aid:
+            return send_file(a["path"], conditional=True)
+    return jsonify({"error": "asset not found"}), 404
+
+
+# ---- Routes: Studio Q&A & Batch Generation -------------------------------
+
+@app.post("/api/studio/plan")
+def api_studio_plan():
     body = request.get_json(force=True) or {}
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
-        return jsonify({"error": "prompt required"}), 400
+        return jsonify({"error": "Please enter a prompt describing your Reel(s)."}), 400
+    selected = _select_assets_by_ids(body.get("asset_ids"))
     try:
-        spec = ig_reel.generate_spec_from_prompt(
+        plan = ig_reel.plan_questions(
             prompt=prompt,
             brand_id=body.get("brand") or "constructief",
-            bg_image=body.get("bg") or None,
+            assets=selected,
+            video_count=int(body.get("video_count") or 1),
             target_scenes=int(body.get("scenes") or 5),
+            prior_answers=body.get("prior_answers") or None,
         )
-        _render_async(spec["id"])
-        return jsonify({"id": spec["id"], "spec": spec})
+        return jsonify(plan)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.post("/api/studio/generate")
+def api_studio_generate():
+    body = request.get_json(force=True) or {}
+    prompt = (body.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify({"error": "Prompt is required."}), 400
+    selected = _select_assets_by_ids(body.get("asset_ids"))
+    audio_path = None
+    for a in selected:
+        if a.get("kind") == "audio":
+            audio_path = a["path"]
+            break
+    visual_assets = [a for a in selected if a.get("kind") in ("image", "video")]
+    try:
+        specs = ig_reel.generate_batch_from_brief(
+            prompt=prompt,
+            brand_id=body.get("brand") or "constructief",
+            assets=visual_assets,
+            answers=body.get("answers") or {},
+            video_count=int(body.get("video_count") or 1),
+            target_scenes=int(body.get("scenes") or 5),
+            audio_file=audio_path,
+        )
+        for sp in specs:
+            _enqueue_render(sp["id"])
+        return jsonify({
+            "reels": [{"id": s["id"], "title": s["title"], "spec": s} for s in specs],
+            "ids": [s["id"] for s in specs],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ---- Routes: Individual Reels, Chat Redo & History -----------------------
+
+@app.get("/api/reels")
+def api_reels():
+    items = ig_reel.list_reels()
+    for it in items:
+        it["render_state"] = _get_render_state(it["id"])
+    return jsonify({"reels": items})
 
 
 @app.get("/api/reels/<reel_id>")
@@ -899,7 +370,12 @@ def api_get_reel(reel_id):
 
 @app.get("/api/reels/<reel_id>/status")
 def api_status(reel_id):
-    return jsonify(_get_render_state(reel_id))
+    st = _get_render_state(reel_id)
+    return jsonify({
+        **st,
+        "rendered": ig_reel.output_mp4(reel_id).exists(),
+        "has_contact_sheet": ig_reel.contact_sheet_path(reel_id).exists(),
+    })
 
 
 @app.get("/api/reels/<reel_id>/video")
@@ -920,13 +396,39 @@ def api_contact_sheet(reel_id):
     return send_file(jpg, mimetype="image/jpeg")
 
 
+@app.post("/api/reels/<reel_id>/chat")
+def api_chat_edit(reel_id):
+    body = request.get_json(force=True) or {}
+    instr = (body.get("instruction") or "").strip()
+    if not instr:
+        return jsonify({"error": "Type what you'd like changed."}), 400
+    try:
+        visual_assets = [a for a in _load_assets() if a.get("kind") in ("image", "video")]
+        res = ig_reel.apply_change_request(reel_id, instr, available_assets=visual_assets)
+        needs_render = bool(res["changed"] and (res["changed_scenes"] or "background" in instr.lower() or "video" in instr.lower() or "photo" in instr.lower()))
+        if res["changed"] and body.get("render", True):
+            # Re-render if visuals changed (always safe if only caption didn't change)
+            if res["changed_scenes"] or not res["changed_caption"] or needs_render:
+                _enqueue_render(reel_id)
+        return jsonify({
+            "summary": res["summary"],
+            "changed": res["changed"],
+            "changed_scenes": res["changed_scenes"],
+            "changed_caption": res["changed_caption"],
+            "rendering": bool(res["changed"] and body.get("render", True) and (res["changed_scenes"] or not res["changed_caption"])),
+            "spec": res["spec"],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.put("/api/reels/<reel_id>/scene/<int:idx>")
 def api_update_scene(reel_id, idx):
     body = request.get_json(force=True) or {}
     try:
         spec = ig_reel.update_scene_direct(reel_id, idx, body.get("patch") or {})
         if body.get("render", True):
-            _render_async(reel_id)
+            _enqueue_render(reel_id)
         return jsonify({"spec": spec})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
@@ -941,10 +443,35 @@ def api_redo_scene(reel_id, idx):
     try:
         spec = ig_reel.redo_scene(reel_id, idx, instr)
         if body.get("render", True):
-            _render_async(reel_id)
+            _enqueue_render(reel_id)
         return jsonify({"spec": spec})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.post("/api/reels/<reel_id>/asset")
+def api_assign_asset(reel_id):
+    body = request.get_json(force=True) or {}
+    aid = body.get("asset_id")
+    scene_idx = body.get("scene_index")
+    matches = _select_assets_by_ids([aid] if aid else [])
+    if not matches:
+        return jsonify({"error": "asset not found"}), 404
+    a = matches[0]
+    try:
+        if scene_idx is None:
+            spec = ig_reel.set_background_asset(reel_id, a["path"], apply_all=bool(body.get("apply_all")))
+        else:
+            rel = ig_reel._stage_asset(reel_id, a["path"], f"u_{a['id'][:8]}")
+            mode = "video" if a["kind"] == "video" else "photo"
+            spec = ig_reel.update_scene_direct(
+                reel_id, int(scene_idx), {"background": mode, "backgroundAsset": rel}
+            )
+        if body.get("render", True):
+            _enqueue_render(reel_id)
+        return jsonify({"spec": spec})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
 
 
 @app.put("/api/reels/<reel_id>/caption")
@@ -971,7 +498,7 @@ def api_redo_caption(reel_id):
 
 @app.post("/api/reels/<reel_id>/render")
 def api_render(reel_id):
-    started = _render_async(reel_id)
+    started = _enqueue_render(reel_id)
     return jsonify({"started": started, "status": _get_render_state(reel_id)})
 
 
@@ -979,7 +506,7 @@ def api_render(reel_id):
 def api_undo(reel_id):
     try:
         spec = ig_reel.undo_spec(reel_id)
-        _render_async(reel_id)
+        _enqueue_render(reel_id)
         return jsonify({"spec": spec})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
@@ -990,30 +517,109 @@ def api_revert(reel_id):
     body = request.get_json(force=True) or {}
     try:
         spec = ig_reel.revert_to_version(reel_id, body["file"])
-        _render_async(reel_id)
+        _enqueue_render(reel_id)
         return jsonify({"spec": spec})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
 
-@app.post("/api/reels/<reel_id>/approve")
-def api_approve(reel_id):
+# ---- Routes: Batch Approve & Schedule + Live Queue -----------------------
+
+@app.post("/api/schedule/preview")
+def api_schedule_preview():
     body = request.get_json(force=True) or {}
-    try:
-        out = ig_reel.approve_reel(
-            reel_id,
-            account=body.get("account") or None,
-            mode=body.get("mode") or "draft",
-            date_str=body.get("date") or None,
-            at=body.get("at") or None,
+    reel_ids = body.get("reel_ids") or []
+    if not reel_ids:
+        return jsonify({"error": "Select at least one Reel."}), 400
+    account = body.get("account") or None
+    mode = body.get("mode") or "series"
+    start_date = body.get("start_date") or None
+    time_hhmm = body.get("at") or "19:05"
+    every_days = int(body.get("every_days") or 2)
+
+    if mode == "series":
+        slots = ig_reel.compute_batch_slots(
+            count=len(reel_ids),
+            account=account,
+            start_date=start_date,
+            time_hhmm=time_hhmm,
+            every_days=every_days,
         )
-        return jsonify({"ok": True, "output": out})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+        return jsonify({
+            "items": [
+                {"reel_id": rid, **slots[i]}
+                for i, rid in enumerate(reel_ids)
+            ]
+        })
+    elif mode == "now":
+        return jsonify({
+            "items": [
+                {"reel_id": rid, "display": "Next worker pass (immediate)"}
+                for rid in reel_ids
+            ]
+        })
+    else:
+        return jsonify({
+            "items": [
+                {"reel_id": rid, "display": "Saved in drafts/ (unscheduled)"}
+                for rid in reel_ids
+            ]
+        })
+
+
+@app.post("/api/schedule/confirm")
+def api_schedule_confirm():
+    body = request.get_json(force=True) or {}
+    items = body.get("items") or []
+    account = body.get("account") or None
+    if not items:
+        return jsonify({"error": "No videos selected."}), 400
+
+    results = []
+    for it in items:
+        rid = it.get("reel_id")
+        mode = it.get("mode") or "draft"
+        try:
+            out = ig_reel.approve_reel(
+                rid,
+                account=account,
+                mode=mode,
+                date_str=it.get("date") or None,
+                at=it.get("at") or None,
+            )
+            results.append({"reel_id": rid, "ok": True, "output": out})
+        except Exception as e:
+            results.append({"reel_id": rid, "ok": False, "error": str(e)})
+    ok_count = sum(1 for r in results if r["ok"])
+    return jsonify({"ok_count": ok_count, "total": len(results), "results": results})
+
+
+@app.get("/api/queue")
+def api_queue():
+    def _clean(j):
+        return {
+            "job_id": j.get("job_id"),
+            "status": j.get("status"),
+            "format": j.get("format"),
+            "account": j.get("account"),
+            "publish_at": j.get("publish_at"),
+            "publish_at_local": j.get("publish_at_local"),
+            "timezone": j.get("timezone"),
+            "caption": (j.get("caption") or "")[:120],
+            "permalink": j.get("permalink"),
+            "error": j.get("error"),
+        }
+
+    return jsonify({
+        "queue": [_clean(j) for j in sorted(list_jobs("queue"), key=lambda x: x.get("publish_at") or "")],
+        "drafts": [_clean(j) for j in list_jobs("drafts")],
+        "done": [_clean(j) for j in sorted(list_jobs("done"), key=lambda x: x.get("updated_at") or "", reverse=True)[:20]],
+        "failed": [_clean(j) for j in sorted(list_jobs("failed"), key=lambda x: x.get("updated_at") or "", reverse=True)[:20]],
+    })
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Local Reel preview & redo UI")
+    p = argparse.ArgumentParser(description="IG Reel Studio Web GUI")
     p.add_argument("reel_id", nargs="?", default="")
     p.add_argument("--port", type=int, default=int(os.environ.get("IG_PREVIEW_PORT", "8765")))
     p.add_argument("--no-browser", action="store_true")
@@ -1021,7 +627,7 @@ def main(argv=None):
 
     app.config["INITIAL_REEL"] = args.reel_id
     url = f"http://127.0.0.1:{args.port}/" + (f"?reel={args.reel_id}" if args.reel_id else "")
-    log(f"IG Reel Preview UI running at {url}")
+    log(f"IG Reel Studio Web GUI running at {url}")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     app.run(host="127.0.0.1", port=args.port, threaded=True)

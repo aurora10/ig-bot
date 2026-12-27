@@ -42,8 +42,10 @@ const SceneWrapper: React.FC<{
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
-  const bgMode = scene.background || (spec.backgroundAsset ? "photo" : "blueprint");
   const bgAsset = scene.backgroundAsset || spec.backgroundAsset;
+  const isVid = Boolean(bgAsset && /\.(mp4|mov|m4v|webm)(\?|$)/i.test(bgAsset));
+  const bgMode =
+    scene.background || (bgAsset ? (isVid ? "video" : "photo") : "blueprint");
 
   return (
     <SceneFade>
