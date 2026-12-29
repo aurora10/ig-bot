@@ -1,22 +1,26 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { BrandConfig, ReelScene } from "../types";
+import { BrandConfig, ReelScene, StyleOverride } from "../types";
 import { SAFE_ZONE } from "../components/Backdrop";
 import { Icon } from "../components/Icon";
-import { Eyebrow, useEnter } from "../components/Motion";
+import { Eyebrow, resolveStyle, useEnter } from "../components/Motion";
 
-export const HeroHookScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> = ({
-  scene,
-  brand,
-}) => {
+export const HeroHookScene: React.FC<{
+  scene: ReelScene;
+  brand: BrandConfig;
+  globalStyle?: StyleOverride;
+}> = ({ scene, brand, globalStyle }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { palette } = brand;
+  const st = resolveStyle(palette, globalStyle, scene.style);
 
-  const badgeIn = useEnter(2, 16, 125);
-  const titleIn = useEnter(9, 18, 130);
-  const barIn = useEnter(18, 18, 120);
-  const subIn = useEnter(22, 18, 120);
+  // Keep the opening hook readable from frame 0 (no invisible first frame)
+  // while still settling smoothly into place with a crisp spring.
+  const badgeIn = useEnter(0, 16, 130);
+  const titleIn = useEnter(0, 18, 135);
+  const barIn = useEnter(4, 18, 125);
+  const subIn = useEnter(8, 18, 125);
 
   // Continuous gentle pulse ring behind hero icon
   const pulse = ((frame / fps) * 0.75) % 1;
@@ -46,8 +50,8 @@ export const HeroHookScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          transform: `scale(${interpolate(badgeIn, [0, 1], [0.65, 1])})`,
-          opacity: badgeIn,
+          transform: `scale(${interpolate(badgeIn, [0, 1], [0.92, 1])})`,
+          opacity: interpolate(badgeIn, [0, 1], [0.96, 1]),
         }}
       >
         <div
@@ -77,21 +81,21 @@ export const HeroHookScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
         </div>
       </div>
 
-      <Eyebrow text={scene.eyebrow} accent={palette.accent} delay={6} />
+      <Eyebrow text={scene.eyebrow} accent={st.accentColor} delay={6} />
 
       <h1
         style={{
           fontFamily: "Space Grotesk, Inter, sans-serif",
-          fontSize: 96,
+          fontSize: Math.round(96 * st.headlineScale),
           fontWeight: 700,
           lineHeight: 0.98,
           letterSpacing: "-0.03em",
-          color: palette.text,
+          color: st.headlineColor,
           margin: 0,
           maxWidth: 860,
           textWrap: "balance",
-          opacity: titleIn,
-          transform: `translateY(${(1 - titleIn) * 34}px)`,
+          opacity: interpolate(titleIn, [0, 1], [0.98, 1]),
+          transform: `translateY(${(1 - titleIn) * 20}px)`,
         }}
       >
         {scene.headline}
@@ -112,15 +116,15 @@ export const HeroHookScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
         <p
           style={{
             fontFamily: "Inter, sans-serif",
-            fontSize: 38,
+            fontSize: Math.round(38 * st.bodyScale),
             fontWeight: 400,
             lineHeight: 1.38,
-            color: palette.textMuted,
+            color: st.subheadlineColor,
             margin: 0,
             maxWidth: 820,
             textWrap: "balance",
-            opacity: subIn,
-            transform: `translateY(${(1 - subIn) * 24}px)`,
+            opacity: interpolate(subIn, [0, 1], [0.82, 1]),
+            transform: `translateY(${(1 - subIn) * 14}px)`,
           }}
         >
           {scene.subheadline}

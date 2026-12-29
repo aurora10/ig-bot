@@ -1,17 +1,19 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { BrandConfig, ReelScene } from "../types";
+import { BrandConfig, ReelScene, StyleOverride } from "../types";
 import { SAFE_ZONE } from "../components/Backdrop";
 import { Icon } from "../components/Icon";
-import { useEnter } from "../components/Motion";
+import { resolveStyle, useEnter } from "../components/Motion";
 
-export const CtaOutroScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> = ({
-  scene,
-  brand,
-}) => {
+export const CtaOutroScene: React.FC<{
+  scene: ReelScene;
+  brand: BrandConfig;
+  globalStyle?: StyleOverride;
+}> = ({ scene, brand, globalStyle }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { palette } = brand;
+  const st = resolveStyle(palette, globalStyle, scene.style);
 
   const cardIn = useEnter(3, 18, 125);
   const btnIn = useEnter(18, 16, 130);
@@ -34,7 +36,7 @@ export const CtaOutroScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
         style={{
           width: "100%",
           padding: "70px 56px",
-          borderRadius: 42,
+          borderRadius: Math.max(st.cardRadius, 24),
           background:
             "linear-gradient(155deg, rgba(23,32,41,0.94) 0%, rgba(14,19,24,0.96) 100%)",
           border: `2px solid ${palette.accent}`,
@@ -81,11 +83,11 @@ export const CtaOutroScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
         <h2
           style={{
             fontFamily: "Space Grotesk, Inter, sans-serif",
-            fontSize: 70,
+            fontSize: Math.round(70 * st.headlineScale),
             fontWeight: 700,
             lineHeight: 1.04,
             letterSpacing: "-0.03em",
-            color: palette.text,
+            color: st.headlineColor,
             margin: 0,
             marginBottom: 26,
             textWrap: "balance",
@@ -98,9 +100,9 @@ export const CtaOutroScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
           <p
             style={{
               fontFamily: "Inter, sans-serif",
-              fontSize: 32,
+              fontSize: Math.round(32 * st.bodyScale),
               lineHeight: 1.4,
-              color: palette.textMuted,
+              color: st.subheadlineColor,
               margin: 0,
               marginBottom: 48,
               maxWidth: 680,

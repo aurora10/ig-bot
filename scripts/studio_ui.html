@@ -135,6 +135,8 @@
   button.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
   button.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
   button.sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+  button.danger { background: var(--danger-soft); border-color: rgba(224,108,101,0.5); color: #f6b0ab; }
+  button.danger:hover:not(:disabled) { border-color: var(--danger); background: rgba(224,108,101,0.25); }
 
   input, select, textarea {
     width: 100%;
@@ -488,6 +490,106 @@
 
   .contact-sheet { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
 
+  /* ---- Editor Tabs (Content vs Visual Style) ---- */
+  .editor-tabs {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+  .editor-tab {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 8px 18px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .editor-tab:hover { color: var(--text); }
+  .editor-tab.active {
+    background: var(--surface-3);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .editor-pane { display: none; }
+  .editor-pane.active { display: block; }
+
+  .color-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+    gap: 12px;
+  }
+  .color-field {
+    background: #0b1016;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .color-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .color-input-row input[type="color"] {
+    width: 34px;
+    height: 30px;
+    min-width: 34px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .color-input-row input[type="text"] {
+    padding: 6px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+  .slider-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 680px) { .slider-grid { grid-template-columns: 1fr; } }
+  .slider-field {
+    background: #0b1016;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .slider-field input[type="range"] {
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    accent-color: var(--accent);
+  }
+  .sc-style-row {
+    background: #0b1016;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 12px;
+    margin-bottom: 10px;
+  }
+  .sc-style-controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
   /* ---- Step 4: Schedule ---- */
   .sched-grid {
     display: grid;
@@ -714,39 +816,144 @@
         </div>
       </div>
 
-      <!-- RIGHT: Conversational Redo, Caption, Scene Editor, Contact Sheet -->
+      <!-- RIGHT: Tabbed Editor (Content vs Visual Style) -->
       <div>
-        <div class="card">
-          <div class="card-title">
-            <span>Ask for Changes (AI Editor)</span>
-            <span style="font-size:11px;color:var(--muted);text-transform:none;font-weight:400;">Change one scene, swap a photo/video, or rewrite copy</span>
+        <div class="editor-tabs">
+          <button class="editor-tab active" data-pane="content" onclick="switchEditorTab('content')">Content</button>
+          <button class="editor-tab" data-pane="style" onclick="switchEditorTab('style')">Visual Style</button>
+        </div>
+
+        <!-- CONTENT PANE -->
+        <div id="pane-content" class="editor-pane active">
+          <div class="card">
+            <div class="card-title">
+              <span>Ask for Content Changes (AI Editor)</span>
+              <span style="font-size:11px;color:var(--muted);text-transform:none;font-weight:400;">Copy, scenes, icons, timing, or uploaded media</span>
+            </div>
+            <div id="chatLog" class="chat-log"></div>
+            <div class="chat-input-row">
+              <input id="chatInput" placeholder="e.g. 'Make scene 2 punchier with a bigger stat' or 'Use my uploaded construction video on scene 1'..." onkeydown="if(event.key==='Enter')sendChatEdit()" />
+              <button class="primary" id="btnChatSend" onclick="sendChatEdit()">Apply Change</button>
+            </div>
           </div>
-          <div id="chatLog" class="chat-log"></div>
-          <div class="chat-input-row">
-            <input id="chatInput" placeholder="e.g. 'Make scene 2 punchier with a bigger stat' or 'Use my uploaded construction video on scene 1'..." onkeydown="if(event.key==='Enter')sendChatEdit()" />
-            <button class="primary" id="btnChatSend" onclick="sendChatEdit()">Apply Change</button>
+
+          <div class="card">
+            <div class="card-title">
+              <span>Instagram Caption</span>
+              <button class="sm" onclick="rewriteCaption()">AI Rewrite</button>
+            </div>
+            <textarea id="pvCaption" rows="3" style="margin-bottom:8px;"></textarea>
+            <div style="display:flex;justify-content:flex-end;">
+              <button class="sm" onclick="saveCaption()">Save Caption</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>Scenes (Fine-Tune Content)</span><span id="pvSceneCount"></span></div>
+            <div id="pvScenes"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Scene Contact Sheet</div>
+            <img id="pvContact" class="contact-sheet" alt="Contact sheet" />
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-title">
-            <span>Instagram Caption</span>
-            <button class="sm" onclick="rewriteCaption()">AI Rewrite</button>
+        <!-- VISUAL STYLE PANE -->
+        <div id="pane-style" class="editor-pane">
+          <div class="card">
+            <div class="card-title">
+              <span>Ask for Visual Style Changes (AI Designer)</span>
+              <span style="font-size:11px;color:var(--muted);text-transform:none;font-weight:400;">Colors, headline size, overlay darkness, corners</span>
+            </div>
+            <div id="styleChatLog" class="chat-log"></div>
+            <div class="chat-input-row">
+              <input id="styleChatInput" placeholder="e.g. 'Change H1s to orange', 'Make headlines 15% bigger', or 'Brighter background photo'..." onkeydown="if(event.key==='Enter')sendStyleChat()" />
+              <button class="primary" id="btnStyleChatSend" onclick="sendStyleChat()">Apply Style</button>
+            </div>
           </div>
-          <textarea id="pvCaption" rows="3" style="margin-bottom:8px;"></textarea>
-          <div style="display:flex;justify-content:flex-end;">
-            <button class="sm" onclick="saveCaption()">Save Caption</button>
+
+          <div class="card">
+            <div class="card-title">
+              <span>Global Palette & Typography</span>
+              <div style="display:flex;gap:8px;">
+                <button class="sm ghost" onclick="resetStyle()">Reset to Brand</button>
+                <button class="sm primary" onclick="saveGlobalStyle()">Save Style & Re-render</button>
+              </div>
+            </div>
+
+            <div class="color-grid" style="margin-bottom:14px;">
+              <div class="color-field">
+                <label class="lbl">H1 / Headlines</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-headlineColor-pick" oninput="syncHex('st-headlineColor', this.value)" />
+                  <input type="text" id="st-headlineColor" placeholder="#F4EFE6" oninput="syncPick('st-headlineColor', this.value)" />
+                </div>
+              </div>
+              <div class="color-field">
+                <label class="lbl">Subheadlines / Body</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-subheadlineColor-pick" oninput="syncHex('st-subheadlineColor', this.value)" />
+                  <input type="text" id="st-subheadlineColor" placeholder="#A5B3C2" oninput="syncPick('st-subheadlineColor', this.value)" />
+                </div>
+              </div>
+              <div class="color-field">
+                <label class="lbl">Primary Accent</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-accent-pick" oninput="syncHex('st-accent', this.value)" />
+                  <input type="text" id="st-accent" placeholder="#E5A54B" oninput="syncPick('st-accent', this.value)" />
+                </div>
+              </div>
+              <div class="color-field">
+                <label class="lbl">Secondary Accent</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-accent2-pick" oninput="syncHex('st-accent2', this.value)" />
+                  <input type="text" id="st-accent2" placeholder="#5BB4B6" oninput="syncPick('st-accent2', this.value)" />
+                </div>
+              </div>
+              <div class="color-field">
+                <label class="lbl">Background Base</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-bg-pick" oninput="syncHex('st-bg', this.value)" />
+                  <input type="text" id="st-bg" placeholder="#0E1318" oninput="syncPick('st-bg', this.value)" />
+                </div>
+              </div>
+              <div class="color-field">
+                <label class="lbl">Card Surface</label>
+                <div class="color-input-row">
+                  <input type="color" id="st-bgElevated-pick" oninput="syncHex('st-bgElevated', this.value)" />
+                  <input type="text" id="st-bgElevated" placeholder="#172029" oninput="syncPick('st-bgElevated', this.value)" />
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-grid">
+              <div class="slider-field">
+                <div class="slider-head"><span>Headline Scale</span><b id="val-headlineScale">1.00×</b></div>
+                <input type="range" id="st-headlineScale" min="0.75" max="1.35" step="0.05" value="1" oninput="document.getElementById('val-headlineScale').textContent=Number(this.value).toFixed(2)+'×'" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-head"><span>Body Text Scale</span><b id="val-bodyScale">1.00×</b></div>
+                <input type="range" id="st-bodyScale" min="0.80" max="1.25" step="0.05" value="1" oninput="document.getElementById('val-bodyScale').textContent=Number(this.value).toFixed(2)+'×'" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-head"><span>Photo/Video Overlay Darkness</span><b id="val-scrimOpacity">80%</b></div>
+                <input type="range" id="st-scrimOpacity" min="0.25" max="0.95" step="0.05" value="0.80" oninput="document.getElementById('val-scrimOpacity').textContent=Math.round(Number(this.value)*100)+'%'" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-head"><span>Card Corner Radius</span><b id="val-cardRadius">30px</b></div>
+                <input type="range" id="st-cardRadius" min="10" max="44" step="2" value="30" oninput="document.getElementById('val-cardRadius').textContent=this.value+'px'" />
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-title"><span>Scenes (Fine-Tune Manually)</span><span id="pvSceneCount"></span></div>
-          <div id="pvScenes"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">Scene Contact Sheet</div>
-          <img id="pvContact" class="contact-sheet" alt="Contact sheet" />
+          <div class="card">
+            <div class="card-title">
+              <span>Per-Scene Style Overrides (Optional)</span>
+              <span style="font-size:11px;color:var(--muted);text-transform:none;font-weight:400;">Override one scene without affecting the rest</span>
+            </div>
+            <div id="pvSceneStyles"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -778,7 +985,7 @@
             <select id="schedMode" onchange="onSchedModeChange()">
               <option value="series">Auto-schedule series (every N days)</option>
               <option value="draft">Save as Drafts (no publish time)</option>
-              <option value="now">Publish Now (next worker pass)</option>
+              <option value="now">Publish Now (starts immediately)</option>
             </select>
           </div>
           <div id="schedSeriesOpts" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
@@ -801,9 +1008,12 @@
             </div>
           </div>
 
+          <div id="schedDupWarn" style="display:none;background:rgba(229,165,75,0.14);border:1px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:12.5px;color:#f6cd8c;"></div>
+
           <div id="schedSlotSummary" style="background:#0b1016;border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12.5px;"></div>
 
           <button class="primary" id="btnConfirmSchedule" onclick="confirmSchedule()">Confirm & Schedule Selected Reels</button>
+          <div id="schedPublishLive" style="display:none;background:#0b1016;border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12.5px;"></div>
           <div id="schedResults" style="font-size:12.5px;white-space:pre-wrap;"></div>
         </div>
       </div>
@@ -826,8 +1036,12 @@
     <div class="card">
       <div class="card-title">
         <span>Instagram Publisher Queue</span>
-        <button class="sm ghost" onclick="loadQueue()">↻ Refresh</button>
+        <div style="display:flex;gap:8px;">
+          <button class="sm primary" onclick="runDueJobsNow()">▶ Run Due Jobs Now</button>
+          <button class="sm ghost" onclick="loadQueue()">↻ Refresh</button>
+        </div>
       </div>
+      <div id="queuePublishStatus" style="display:none;margin-bottom:12px;background:#0b1016;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12.5px;"></div>
       <div id="queueWrap"></div>
     </div>
   </section>
@@ -856,6 +1070,7 @@ const STATE = {
   currentReelId: null,
   currentSpec: null,
   chatByReel: {},
+  styleChatByReel: {},
   schedSelected: new Set(),
   schedMode: "series",
   slotPreview: {},
@@ -1245,6 +1460,7 @@ function renderPreviewMain(data) {
   }
 
   renderChatLog(spec.id);
+  renderStylePane(spec);
 
   // Scenes accordion
   const assetOptions = STATE.assets
@@ -1337,11 +1553,237 @@ function renderChatLog(rid) {
   const el = document.getElementById("chatLog");
   const msgs = STATE.chatByReel[rid] || [];
   if (!msgs.length) {
-    el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">Ask in plain English/Dutch to change anything — e.g. <i>"make scene 3 a step timeline"</i>, <i>"shorter headline on scene 1"</i>, or <i>"use my uploaded site photo everywhere"</i>.</div>`;
+    el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">Ask in plain English/Dutch to change content — e.g. <i>"make scene 3 a step timeline"</i>, <i>"shorter headline on scene 1"</i>, or <i>"use my uploaded site photo everywhere"</i>. For colors & sizing, use the <b>Visual Style</b> tab.</div>`;
     return;
   }
   el.innerHTML = msgs.map(m => `<div class="chat-msg ${m.role}">${esc(m.text)}</div>`).join("");
   el.scrollTop = el.scrollHeight;
+}
+
+// ---- Content vs Visual Style Tab ----
+function switchEditorTab(pane) {
+  document.querySelectorAll(".editor-tab").forEach(b => b.classList.toggle("active", b.dataset.pane === pane));
+  document.querySelectorAll(".editor-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${pane}`));
+}
+
+function normalizeHexForPicker(val, fallback) {
+  if (typeof val === "string" && /^#[0-9a-fA-F]{6}$/.test(val.trim())) return val.trim();
+  if (typeof val === "string" && /^#[0-9a-fA-F]{3}$/.test(val.trim())) {
+    const h = val.trim().slice(1);
+    return "#" + h.split("").map(c => c + c).join("");
+  }
+  return fallback;
+}
+
+function syncHex(id, hex) {
+  document.getElementById(id).value = hex;
+}
+function syncPick(id, val) {
+  if (/^#[0-9a-fA-F]{6}$/.test((val || "").trim())) {
+    document.getElementById(`${id}-pick`).value = val.trim();
+  }
+}
+
+function renderStylePane(spec) {
+  const pal = ((spec.brand || {}).palette) || {};
+  const gst = spec.style || {};
+
+  const setColor = (id, val, fb) => {
+    const v = val || fb;
+    document.getElementById(id).value = v;
+    document.getElementById(`${id}-pick`).value = normalizeHexForPicker(v, fb);
+  };
+  setColor("st-headlineColor", gst.headlineColor || pal.text, "#F4EFE6");
+  setColor("st-subheadlineColor", gst.subheadlineColor || pal.textMuted, "#A5B3C2");
+  setColor("st-accent", pal.accent, "#E5A54B");
+  setColor("st-accent2", pal.accent2, "#5BB4B6");
+  setColor("st-bg", pal.bg, "#0E1318");
+  setColor("st-bgElevated", pal.bgElevated, "#172029");
+
+  const hs = gst.headlineScale ?? 1;
+  document.getElementById("st-headlineScale").value = hs;
+  document.getElementById("val-headlineScale").textContent = Number(hs).toFixed(2) + "×";
+  const bs = gst.bodyScale ?? 1;
+  document.getElementById("st-bodyScale").value = bs;
+  document.getElementById("val-bodyScale").textContent = Number(bs).toFixed(2) + "×";
+  const sc = gst.scrimOpacity ?? 0.8;
+  document.getElementById("st-scrimOpacity").value = sc;
+  document.getElementById("val-scrimOpacity").textContent = Math.round(Number(sc) * 100) + "%";
+  const cr = gst.cardRadius ?? 30;
+  document.getElementById("st-cardRadius").value = cr;
+  document.getElementById("val-cardRadius").textContent = cr + "px";
+
+  renderStyleChatLog(spec.id);
+
+  // Per-scene overrides
+  document.getElementById("pvSceneStyles").innerHTML = (spec.scenes || []).map((s, i) => {
+    const ov = s.style || {};
+    const hVal = ov.headlineColor || "";
+    const aVal = ov.accentColor || "";
+    const sVal = ov.headlineScale ?? "";
+    const oVal = ov.scrimOpacity ?? "";
+    return `
+      <div class="sc-style-row">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <span class="pill">#${i+1}</span>
+            <span style="font-weight:600;margin-left:6px;">${esc(s.headline || s.type)}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="sm ghost" onclick="clearSceneStyle(${i})">Clear</button>
+            <button class="sm primary" onclick="saveSceneStyle(${i})">Apply</button>
+          </div>
+        </div>
+        <div class="sc-style-controls">
+          <div>
+            <label class="lbl">H1 Color</label>
+            <div class="color-input-row">
+              <input type="color" id="scs-h-${i}-pick" value="${normalizeHexForPicker(hVal || gst.headlineColor || pal.text, '#F4EFE6')}" oninput="syncHex('scs-h-${i}', this.value)" />
+              <input type="text" id="scs-h-${i}" value="${esc(hVal)}" placeholder="inherit" oninput="syncPick('scs-h-${i}', this.value)" />
+            </div>
+          </div>
+          <div>
+            <label class="lbl">Accent Color</label>
+            <div class="color-input-row">
+              <input type="color" id="scs-a-${i}-pick" value="${normalizeHexForPicker(aVal || pal.accent, '#E5A54B')}" oninput="syncHex('scs-a-${i}', this.value)" />
+              <input type="text" id="scs-a-${i}" value="${esc(aVal)}" placeholder="inherit" oninput="syncPick('scs-a-${i}', this.value)" />
+            </div>
+          </div>
+          <div>
+            <label class="lbl">H1 Scale (0.7–1.4)</label>
+            <input type="number" id="scs-s-${i}" min="0.7" max="1.4" step="0.05" value="${esc(sVal)}" placeholder="inherit" />
+          </div>
+          <div>
+            <label class="lbl">Scrim (0.2–0.96)</label>
+            <input type="number" id="scs-o-${i}" min="0.2" max="0.96" step="0.05" value="${esc(oVal)}" placeholder="inherit" />
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderStyleChatLog(rid) {
+  const el = document.getElementById("styleChatLog");
+  const msgs = STATE.styleChatByReel[rid] || [];
+  if (!msgs.length) {
+    el.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">Ask in plain English/Dutch to change visuals — e.g. <i>"Change H1s to orange"</i>, <i>"Make scene 1 headline larger"</i>, or <i>"Darker overlay on photos"</i>. Copy & scenes stay untouched.</div>`;
+    return;
+  }
+  el.innerHTML = msgs.map(m => `<div class="chat-msg ${m.role}">${esc(m.text)}</div>`).join("");
+  el.scrollTop = el.scrollHeight;
+}
+
+async function sendStyleChat() {
+  const rid = STATE.currentReelId;
+  const input = document.getElementById("styleChatInput");
+  const text = input.value.trim();
+  if (!rid || !text) return;
+  input.value = "";
+  const btn = document.getElementById("btnStyleChatSend");
+  btn.disabled = true;
+
+  STATE.styleChatByReel[rid] = STATE.styleChatByReel[rid] || [];
+  STATE.styleChatByReel[rid].push({ role: "user", text });
+  renderStyleChatLog(rid);
+
+  try {
+    const res = await api(`/api/reels/${encodeURIComponent(rid)}/style/chat`, {
+      method: "POST",
+      body: JSON.stringify({ instruction: text, render: true })
+    });
+    STATE.styleChatByReel[rid].push({ role: "ai", text: res.summary + (res.rendering ? " (Re-rendering preview…)" : "") });
+    await openReel(rid);
+    toast(res.summary, "ok");
+  } catch (e) {
+    STATE.styleChatByReel[rid].push({ role: "ai", text: "Error: " + e.message });
+    renderStyleChatLog(rid);
+    toast(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveGlobalStyle() {
+  const rid = STATE.currentReelId;
+  if (!rid) return;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/style`, {
+      method: "PUT",
+      body: JSON.stringify({
+        palette: {
+          accent: document.getElementById("st-accent").value.trim(),
+          accent2: document.getElementById("st-accent2").value.trim(),
+          bg: document.getElementById("st-bg").value.trim(),
+          bgElevated: document.getElementById("st-bgElevated").value.trim(),
+        },
+        global_style: {
+          headlineColor: document.getElementById("st-headlineColor").value.trim(),
+          subheadlineColor: document.getElementById("st-subheadlineColor").value.trim(),
+          headlineScale: Number(document.getElementById("st-headlineScale").value),
+          bodyScale: Number(document.getElementById("st-bodyScale").value),
+          scrimOpacity: Number(document.getElementById("st-scrimOpacity").value),
+          cardRadius: Number(document.getElementById("st-cardRadius").value),
+        },
+        render: true,
+      })
+    });
+    toast("Visual style saved — re-rendering…", "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function saveSceneStyle(i) {
+  const rid = STATE.currentReelId;
+  if (!rid) return;
+  const h = document.getElementById(`scs-h-${i}`).value.trim();
+  const a = document.getElementById(`scs-a-${i}`).value.trim();
+  const s = document.getElementById(`scs-s-${i}`).value.trim();
+  const o = document.getElementById(`scs-o-${i}`).value.trim();
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/style`, {
+      method: "PUT",
+      body: JSON.stringify({
+        scene_styles: {
+          [String(i)]: {
+            headlineColor: h || null,
+            accentColor: a || null,
+            headlineScale: s ? Number(s) : null,
+            scrimOpacity: o ? Number(o) : null,
+          }
+        },
+        render: true,
+      })
+    });
+    toast(`Scene ${i+1} style updated — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function clearSceneStyle(i) {
+  const rid = STATE.currentReelId;
+  if (!rid) return;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/style`, {
+      method: "PUT",
+      body: JSON.stringify({ scene_styles: { [String(i)]: null }, render: true })
+    });
+    toast(`Cleared style override for scene ${i+1} — re-rendering…`, "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function resetStyle() {
+  const rid = STATE.currentReelId;
+  if (!rid) return;
+  try {
+    await api(`/api/reels/${encodeURIComponent(rid)}/style/reset`, {
+      method: "POST",
+      body: JSON.stringify({ render: true })
+    });
+    toast("Reset visual style to brand defaults — re-rendering…", "ok");
+    await openReel(rid);
+  } catch (e) { toast(e.message, "err"); }
 }
 
 async function sendChatEdit() {
@@ -1555,8 +1997,10 @@ function onSchedModeChange() {
 async function refreshSlotPreview() {
   const ids = Array.from(STATE.schedSelected).filter(id => STATE.allReels.some(r => r.id === id && r.rendered));
   const summary = document.getElementById("schedSlotSummary");
+  const dupWarn = document.getElementById("schedDupWarn");
   if (!ids.length) {
     STATE.slotPreview = {};
+    dupWarn.style.display = "none";
     summary.textContent = "Select 1 or more rendered Reels on the left to preview publish slots.";
     return;
   }
@@ -1573,12 +2017,60 @@ async function refreshSlotPreview() {
       })
     });
     STATE.slotPreview = {};
-    res.items.forEach(it => { STATE.slotPreview[it.reel_id] = it.display; });
+    const dupLines = [];
+    res.items.forEach(it => {
+      STATE.slotPreview[it.reel_id] = it.display;
+      if (Array.isArray(it.already_queued) && it.already_queued.length) {
+        const jids = it.already_queued.map(x => `<code>${esc(x.job_id)}</code>`).join(", ");
+        dupLines.push(`<b>${esc(it.reel_id)}</b> already queued (${jids})`);
+      }
+    });
+    if (dupLines.length) {
+      dupWarn.style.display = "block";
+      dupWarn.innerHTML = `⚠ Possible duplicate(s): ${dupLines.join(" · ")} — <a href="#" style="color:var(--accent);" onclick="event.preventDefault();goView('library')">Open Queue to cancel</a>`;
+    } else {
+      dupWarn.style.display = "none";
+    }
     summary.innerHTML = res.items.map((it, i) =>
       `<div style="padding:4px 0;${i>0?'border-top:1px solid var(--border);':''}"><b>${esc(it.reel_id)}</b> → <span style="color:var(--teal);">${esc(it.display)}</span></div>`
     ).join("");
     STATE._lastPreviewItems = res.items;
   } catch (e) { summary.textContent = e.message; }
+}
+
+let _pubPoll = null;
+function startPublishPolling(targetElId) {
+  if (_pubPoll) clearInterval(_pubPoll);
+  const el = document.getElementById(targetElId);
+  el.style.display = "block";
+  el.innerHTML = `<span style="color:var(--accent);font-weight:600;">Uploading & publishing to Instagram…</span>`;
+  _pubPoll = setInterval(async () => {
+    try {
+      const st = await api("/api/publish/status");
+      if (st.status === "running") {
+        el.innerHTML = `<span style="color:var(--accent);font-weight:600;">${esc(st.message || "Publishing…")}</span>`;
+        return;
+      }
+      clearInterval(_pubPoll);
+      _pubPoll = null;
+      const lines = (st.jobs || []).map(j => {
+        if (j.status === "published" && j.permalink) {
+          return `✓ <code>${esc(j.job_id)}</code> published — <a href="${esc(j.permalink)}" target="_blank" style="color:var(--teal);">Open on Instagram ↗</a>`;
+        }
+        if (j.status === "published") return `✓ <code>${esc(j.job_id)}</code> published`;
+        if (j.error) return `✗ <code>${esc(j.job_id)}</code> (${esc(j.status)}): ${esc(j.error)}`;
+        return `• <code>${esc(j.job_id)}</code>: ${esc(j.status)}`;
+      }).join("<br/>");
+      const color = st.status === "error" ? "var(--danger)" : "var(--teal)";
+      el.innerHTML = `<div style="font-weight:700;color:${color};margin-bottom:4px;">${esc(st.message)}</div>${lines}`;
+      toast(st.message, st.status === "error" ? "err" : "ok");
+      refreshSlotPreview();
+      if (document.getElementById("view-library").classList.contains("active")) loadQueue();
+    } catch (e) {
+      clearInterval(_pubPoll);
+      _pubPoll = null;
+    }
+  }, 2000);
 }
 
 async function confirmSchedule() {
@@ -1602,9 +2094,34 @@ async function confirmSchedule() {
     });
     const out = res.results.map(r => r.ok ? `✓ ${r.reel_id}: ${r.output}` : `✗ ${r.reel_id}: ${r.error}`).join("\n");
     document.getElementById("schedResults").textContent = out;
-    toast(`Scheduled ${res.ok_count}/${res.total} Reel(s)!`, res.ok_count === res.total ? "ok" : "warn");
+    if (res.publishing) {
+      toast("Publishing to Instagram now…", "warn");
+      startPublishPolling("schedPublishLive");
+    } else {
+      document.getElementById("schedPublishLive").style.display = "none";
+      toast(`Scheduled ${res.ok_count}/${res.total} Reel(s)!`, res.ok_count === res.total ? "ok" : "warn");
+    }
+    refreshSlotPreview();
   } catch (e) { toast(e.message, "err"); }
   finally { btn.disabled = false; }
+}
+
+async function runDueJobsNow() {
+  try {
+    const res = await api("/api/queue/run-now", { method: "POST" });
+    if (!res.started) toast("A publish pass is already running.", "warn");
+    startPublishPolling("queuePublishStatus");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function cancelQueueJob(jobId) {
+  if (!confirm(`Cancel queued job ${jobId}?`)) return;
+  try {
+    await api(`/api/queue/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+    toast(`Cancelled ${jobId}.`, "ok");
+    await loadQueue();
+    if (document.getElementById("view-schedule").classList.contains("active")) refreshSlotPreview();
+  } catch (e) { toast(e.message, "err"); }
 }
 
 // ---- Library & Queue ----
@@ -1629,24 +2146,25 @@ function renderLibrary() {
 async function loadQueue() {
   try {
     const q = await api("/api/queue");
-    const section = (title, items) => {
+    const section = (title, items, allowCancel=false) => {
       if (!items.length) return `<h4 style="margin:14px 0 6px;color:var(--muted);font-size:12px;">${title} (0)</h4><div class="empty">None</div>`;
       return `<h4 style="margin:14px 0 6px;color:var(--muted);font-size:12px;">${title} (${items.length})</h4>
-        <table class="qtable"><thead><tr><th>Job ID</th><th>Status</th><th>Account</th><th>Time</th><th>Caption / Link</th></tr></thead><tbody>
+        <table class="qtable"><thead><tr><th>Job ID</th><th>Status</th><th>Account</th><th>Time</th><th>Caption / Link</th>${allowCancel ? '<th>Action</th>' : ''}</tr></thead><tbody>
         ${items.map(j => `<tr>
           <td><code>${esc(j.job_id)}</code></td>
           <td><span class="pill ${j.status==='published'?'teal':(j.status==='failed'||j.status==='missed'?'err':'')}">${esc(j.status)}</span></td>
           <td>${esc(j.account)}</td>
           <td>${esc(j.publish_at || '—')}</td>
           <td>${j.permalink ? `<a href="${esc(j.permalink)}" target="_blank" style="color:var(--accent);">Open on IG ↗</a>` : esc(j.error || j.caption || '')}</td>
+          ${allowCancel ? `<td>${j.status !== 'publishing' && j.status !== 'published' ? `<button class="sm danger" onclick="cancelQueueJob('${esc(j.job_id)}')">Cancel</button>` : ''}</td>` : ''}
         </tr>`).join("")}
         </tbody></table>`;
     };
     document.getElementById("queueWrap").innerHTML =
-      section("Scheduled Queue", q.queue) +
-      section("Drafts", q.drafts) +
-      section("Published", q.done) +
-      section("Failed / Missed / Cancelled", q.failed);
+      section("Scheduled Queue", q.queue, true) +
+      section("Drafts", q.drafts, false) +
+      section("Published", q.done, false) +
+      section("Failed / Missed / Cancelled", q.failed, false);
   } catch (e) { toast(e.message, "err"); }
 }
 

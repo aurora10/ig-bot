@@ -262,6 +262,10 @@ def normalize_scene(scene: dict, idx: int, default_bg: str | None = None) -> dic
         out["icon"] = _clean_icon(scene["icon"])
     if scene.get("backgroundAsset"):
         out["backgroundAsset"] = str(scene["backgroundAsset"])
+    if isinstance(scene.get("style"), dict):
+        cleaned_st = _clean_style_dict(scene["style"])
+        if cleaned_st:
+            out["style"] = cleaned_st
 
     if stype == "stat_showcase":
         if isinstance(scene.get("statTarget"), (int, float)):
@@ -818,13 +822,259 @@ If generating multiple reels, make every reel cover a genuinely DIFFERENT angle/
     return created_specs
 
 
+_HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_RGBA_RE = re.compile(r"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$")
+_EDITABLE_PALETTE_KEYS = (
+    "bg", "bgElevated", "bgCardGlass", "text", "textMuted",
+    "accent", "accentSoft", "accent2", "accent2Soft",
+    "danger", "dangerSoft", "border", "gridLine",
+)
+
+
+def _clean_color(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if _HEX_RE.match(s) or _RGBA_RE.match(s):
+        return s
+    return None
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str | None:
+    h = hex_color.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6:
+        return None
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+
+
+def _clean_style_dict(raw: dict) -> dict:
+    out: dict[str, Any] = {}
+    for ck in ("headlineColor", "subheadlineColor", "accentColor"):
+        c = _clean_color(raw.get(ck))
+        if c:
+            out[ck] = c
+    if raw.get("headlineScale") is not None:
+        try:
+            out["headlineScale"] = round(max(0.7, min(1.4, float(raw["headlineScale"]))), 2)
+        except (TypeError, ValueError):
+            pass
+    if raw.get("bodyScale") is not None:
+        try:
+            out["bodyScale"] = round(max(0.75, min(1.35, float(raw["bodyScale"]))), 2)
+        except (TypeError, ValueError):
+            pass
+    if raw.get("scrimOpacity") is not None:
+        try:
+            out["scrimOpacity"] = round(max(0.2, min(0.96, float(raw["scrimOpacity"]))), 2)
+        except (TypeError, ValueError):
+            pass
+    if raw.get("cardRadius") is not None:
+        try:
+            out["cardRadius"] = int(max(8, min(48, round(float(raw["cardRadius"])))))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def update_style(
+    reel_id: str,
+    palette_patch: dict | None = None,
+    global_style: dict | None = None,
+    scene_styles: dict[str, dict | None] | None = None,
+    note: str = "before visual style edit",
+) -> dict:
+    spec = load_spec(reel_id)
+    save_needed = False
+
+    if isinstance(palette_patch, dict) and palette_patch:
+        pal = dict((spec.get("brand") or {}).get("palette") or {})
+        for k, v in palette_patch.items():
+            if k in _EDITABLE_PALETTE_KEYS:
+                c = _clean_color(v)
+                if c:
+                    pal[k] = c
+                    save_needed = True
+                    # Auto-derive soft tints when user picks a solid hex accent/danger
+                    if k == "accent" and _HEX_RE.match(c) and "accentSoft" not in palette_patch:
+                        soft = _hex_to_rgba(c, 0.16)
+                        if soft:
+                            pal["accentSoft"] = soft
+                    elif k == "accent2" and _HEX_RE.match(c) and "accent2Soft" not in palette_patch:
+                        soft = _hex_to_rgba(c, 0.16)
+                        if soft:
+                            pal["accent2Soft"] = soft
+                    elif k == "danger" and _HEX_RE.match(c) and "dangerSoft" not in palette_patch:
+                        soft = _hex_to_rgba(c, 0.14)
+                        if soft:
+                            pal["dangerSoft"] = soft
+        spec.setdefault("brand", {})["palette"] = pal
+
+    if isinstance(global_style, dict):
+        cur_st = dict(spec.get("style") or {})
+        for k in ("headlineColor", "subheadlineColor", "accentColor", "headlineScale", "bodyScale", "scrimOpacity", "cardRadius"):
+            if k in global_style:
+                if global_style[k] in (None, ""):
+                    cur_st.pop(k, None)
+                    save_needed = True
+                else:
+                    cleaned = _clean_style_dict({k: global_style[k]})
+                    if k in cleaned:
+                        cur_st[k] = cleaned[k]
+                        save_needed = True
+        if cur_st:
+            spec["style"] = cur_st
+        else:
+            spec.pop("style", None)
+
+    if isinstance(scene_styles, dict):
+        scenes = list(spec.get("scenes") or [])
+        for idx_str, patch in scene_styles.items():
+            try:
+                idx = int(idx_str)
+            except ValueError:
+                continue
+            if not (0 <= idx < len(scenes)):
+                continue
+            if patch is None or patch == {}:
+                if scenes[idx].pop("style", None) is not None:
+                    save_needed = True
+            elif isinstance(patch, dict):
+                cur_sc = dict(scenes[idx].get("style") or {})
+                for k in ("headlineColor", "subheadlineColor", "accentColor", "headlineScale", "scrimOpacity"):
+                    if k in patch:
+                        if patch[k] in (None, ""):
+                            cur_sc.pop(k, None)
+                            save_needed = True
+                        else:
+                            cleaned = _clean_style_dict({k: patch[k]})
+                            if k in cleaned:
+                                cur_sc[k] = cleaned[k]
+                                save_needed = True
+                if cur_sc:
+                    scenes[idx]["style"] = cur_sc
+                else:
+                    scenes[idx].pop("style", None)
+        spec["scenes"] = scenes
+
+    if save_needed:
+        save_spec(reel_id, spec, snapshot_note=note)
+    return spec
+
+
+def reset_style_to_brand(reel_id: str) -> dict:
+    spec = load_spec(reel_id)
+    brand_id = (spec.get("brand") or {}).get("id") or "constructief"
+    brand = load_brand(brand_id)
+    _snapshot_history(reel_id, spec, note="before style reset to brand")
+    spec.setdefault("brand", {})["palette"] = dict(brand["palette"])
+    spec.pop("style", None)
+    for sc in spec.get("scenes") or []:
+        sc.pop("style", None)
+    save_spec(reel_id, spec)
+    return spec
+
+
+def apply_style_request(reel_id: str, instruction: str) -> dict:
+    """Dedicated AI Visual Style editor: edits ONLY colors, scales, scrim opacity,
+    and card radius (never touches copy, scenes, or captions)."""
+    spec = load_spec(reel_id)
+    cur_palette = (spec.get("brand") or {}).get("palette") or {}
+    cur_global = spec.get("style") or {}
+    scene_summaries = [
+        {
+            "index": i,
+            "type": s.get("type"),
+            "headline": s.get("headline"),
+            "background": s.get("background"),
+            "style": s.get("style") or {},
+        }
+        for i, s in enumerate(spec.get("scenes") or [])
+    ]
+
+    sys_prompt = """You are a senior visual designer editing ONLY the visual style (colors, typography scale, overlay darkness, card corner radius) of an existing Instagram Reel.
+Do NOT change any copy, headlines, icons, scene order, or captions.
+Reply in the same language as the user's request.
+
+Editable fields:
+1. "palette_updates": optional object with hex colors (#RRGGBB) for:
+   - "bg" (main dark background)
+   - "bgElevated" (elevated card surface)
+   - "text" (default body/headline color)
+   - "textMuted" (secondary muted text color)
+   - "accent" (primary accent color for icons, borders, CTA pill, progress bar)
+   - "accent2" (secondary accent color)
+   - "danger" (comparison problem color)
+2. "global_style": optional object affecting ALL scenes:
+   - "headlineColor": "#RRGGBB" or null to clear override
+   - "subheadlineColor": "#RRGGBB" or null to clear override
+   - "accentColor": "#RRGGBB" or null to clear override
+   - "headlineScale": number 0.7..1.4 (e.g. 1.15 = 15% larger)
+   - "bodyScale": number 0.75..1.35
+   - "scrimOpacity": number 0.2..0.96 (photo/video dark overlay opacity)
+   - "cardRadius": integer 8..48 (px)
+3. "scene_styles": optional object mapping 0-based scene index string (e.g. "0", "2") to an override object (same keys: headlineColor, subheadlineColor, accentColor, headlineScale, scrimOpacity), or null to clear that scene's override.
+4. "reset_to_brand": boolean (true ONLY if the user explicitly asks to reset styles back to brand defaults).
+
+Tip: if the user says "change H1s / headlines to orange", set global_style.headlineColor to a tasteful crisp orange like "#F97316" or "#FF7A1A".
+
+Return STRICT JSON:
+{
+  "summary": "1-sentence explanation of the visual changes applied",
+  "reset_to_brand": false,
+  "palette_updates": {},
+  "global_style": {},
+  "scene_styles": {}
+}"""
+
+    user_prompt = f"""Current palette:
+{json.dumps(cur_palette, indent=2)}
+
+Current global style overrides:
+{json.dumps(cur_global, indent=2)}
+
+Scenes:
+{json.dumps(scene_summaries, indent=2, ensure_ascii=False)}
+
+USER VISUAL STYLE REQUEST:
+{instruction}"""
+
+    raw = _openai_json(sys_prompt, user_prompt)
+    if raw.get("reset_to_brand"):
+        new_spec = reset_style_to_brand(reel_id)
+        return {
+            "spec": new_spec,
+            "changed": True,
+            "summary": str(raw.get("summary") or "Reset visual style back to brand defaults."),
+        }
+
+    pal = raw.get("palette_updates") if isinstance(raw.get("palette_updates"), dict) else None
+    g_st = raw.get("global_style") if isinstance(raw.get("global_style"), dict) else None
+    sc_st = raw.get("scene_styles") if isinstance(raw.get("scene_styles"), dict) else None
+    changed = bool(pal or g_st or sc_st)
+    new_spec = update_style(
+        reel_id,
+        palette_patch=pal,
+        global_style=g_st,
+        scene_styles=sc_st,
+        note=f"before style chat: {instruction[:55]}",
+    ) if changed else spec
+    return {
+        "spec": new_spec,
+        "changed": changed,
+        "summary": str(raw.get("summary") or ("Updated visual style." if changed else "No visual changes requested.")),
+    }
+
+
 def apply_change_request(
     reel_id: str,
     instruction: str,
     available_assets: list[dict] | None = None,
 ) -> dict:
-    """Conversational change handler: edits ONLY what the user requested across scenes,
-    caption, or uploaded backgrounds, snapshots history, and explains what changed."""
+    """Conversational CONTENT editor: edits ONLY content, structure, icons, timing,
+    caption, or uploaded backgrounds (visual styling lives in the Visual Style tab)."""
     spec = load_spec(reel_id)
     brand = load_brand(spec["brand"]["id"])
     available_assets = available_assets or []
@@ -834,8 +1084,10 @@ def apply_change_request(
 
     sys_prompt = _schema_instructions(brand, has_photo=has_photo, has_video=has_video) + f"""
 
-You are now acting as a conversational Reel editor revising an EXISTING Reel.
-Only change what the user actually asked for. Leave untouched scenes untouched.
+You are now acting as a conversational CONTENT editor revising an EXISTING Reel.
+Only change content, copy, icons, timing, scene layout, caption, or background photo/video assignment.
+Do NOT change colors, font sizes, or visual styling here — those live in the separate "Visual Style" tab.
+If the user ONLY asks for color/font/style edits, leave everything empty and kindly direct them to the Visual Style tab (in the user's language).
 
 Return STRICT JSON:
 {{

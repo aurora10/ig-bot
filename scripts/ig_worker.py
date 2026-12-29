@@ -108,17 +108,34 @@ def attempt_publish(job, acct):
         if fmt in ig_media.VIDEO_FORMATS:
             transition(job, "uploading")
             media_type = "REELS" if fmt == "REEL" else "STORIES"
+            media_path = resolve_media_path(job["media_file"])
+            thumb_offset_ms = None
+            if fmt == "REEL":
+                if job.get("thumb_offset_ms") is not None:
+                    thumb_offset_ms = int(job["thumb_offset_ms"])
+                else:
+                    try:
+                        info = ig_media.probe(media_path)
+                        dur_s = float(info.get("format", {}).get("duration") or 0)
+                        if dur_s > 0.5:
+                            # Pick ~2.0s in (or mid-clip if shorter) so IG shows the crisp hero frame as cover.
+                            thumb_offset_ms = min(2000, int(dur_s * 500))
+                    except Exception:
+                        thumb_offset_ms = 2000
             container = ig_api.create_resumable_container(
                 acct, media_type,
                 caption=job.get("caption") or None,
                 share_to_feed=(fmt == "REEL"),
+                thumb_offset_ms=thumb_offset_ms,
             )
             # Persist container_id BEFORE uploading so a crash/timeout never orphans it.
             job["container_id"] = container["id"]
             job["container_uri"] = container.get("uri")
+            if thumb_offset_ms is not None:
+                job["thumb_offset_ms"] = thumb_offset_ms
             job["uploaded"] = False
             save_job(job)
-            ig_api.upload_video(acct, container, str(resolve_media_path(job["media_file"])))
+            ig_api.upload_video(acct, container, str(media_path))
             job["uploaded"] = True
             transition(job, "container_ready")
         else:

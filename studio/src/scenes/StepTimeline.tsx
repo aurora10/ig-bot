@@ -1,16 +1,18 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame } from "remotion";
-import { BrandConfig, ReelScene } from "../types";
+import { BrandConfig, ReelScene, StyleOverride } from "../types";
 import { SAFE_ZONE } from "../components/Backdrop";
 import { Icon } from "../components/Icon";
-import { Eyebrow, useEnter } from "../components/Motion";
+import { Eyebrow, resolveStyle, useEnter } from "../components/Motion";
 
-export const StepTimelineScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> = ({
-  scene,
-  brand,
-}) => {
+export const StepTimelineScene: React.FC<{
+  scene: ReelScene;
+  brand: BrandConfig;
+  globalStyle?: StyleOverride;
+}> = ({ scene, brand, globalStyle }) => {
   const frame = useCurrentFrame();
   const { palette } = brand;
+  const st = resolveStyle(palette, globalStyle, scene.style);
   const headIn = useEnter(4, 18, 130);
   const steps = scene.steps || [];
   const lineProgress = interpolate(frame, [12, 58], [0, 1], {
@@ -30,16 +32,16 @@ export const StepTimelineScene: React.FC<{ scene: ReelScene; brand: BrandConfig 
         justifyContent: "center",
       }}
     >
-      <Eyebrow text={scene.eyebrow} accent={palette.accent} delay={2} />
+      <Eyebrow text={scene.eyebrow} accent={st.accentColor} delay={2} />
 
       <h2
         style={{
           fontFamily: "Space Grotesk, Inter, sans-serif",
-          fontSize: 66,
+          fontSize: Math.round(66 * st.headlineScale),
           fontWeight: 700,
           lineHeight: 1.05,
           letterSpacing: "-0.025em",
-          color: palette.text,
+          color: st.headlineColor,
           margin: 0,
           marginBottom: 52,
           opacity: headIn,
@@ -112,7 +114,7 @@ export const StepTimelineScene: React.FC<{ scene: ReelScene; brand: BrandConfig 
                 style={{
                   flex: 1,
                   padding: "24px 30px",
-                  borderRadius: 26,
+                  borderRadius: st.cardRadius,
                   background: palette.bgCardGlass,
                   border: `1px solid ${palette.border}`,
                 }}
@@ -146,9 +148,9 @@ export const StepTimelineScene: React.FC<{ scene: ReelScene; brand: BrandConfig 
                   <div
                     style={{
                       fontFamily: "Inter, sans-serif",
-                      fontSize: 25,
+                      fontSize: Math.round(25 * st.bodyScale),
                       lineHeight: 1.32,
-                      color: palette.textMuted,
+                      color: st.subheadlineColor,
                     }}
                   >
                     {step.detail}

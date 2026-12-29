@@ -1,8 +1,8 @@
 import React from "react";
 import { AbsoluteFill, Audio, Sequence, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
-import { ReelScene, ReelSpec } from "./types";
+import { ReelScene, ReelSpec, StyleOverride } from "./types";
 import { Backdrop } from "./components/Backdrop";
-import { SceneFade, StoryChrome } from "./components/Motion";
+import { SceneFade, StoryChrome, resolveStyle } from "./components/Motion";
 import { SafeZoneOverlay } from "./components/SafeZoneOverlay";
 import { HeroHookScene } from "./scenes/HeroHook";
 import { StatShowcaseScene } from "./scenes/StatShowcase";
@@ -13,23 +13,25 @@ import { BentoGridScene } from "./scenes/BentoGrid";
 import { CtaOutroScene } from "./scenes/CtaOutro";
 
 const renderSceneContent = (scene: ReelScene, spec: ReelSpec) => {
+  const brand = spec.brand;
+  const gStyle: StyleOverride | undefined = spec.style;
   switch (scene.type) {
     case "hero_hook":
-      return <HeroHookScene scene={scene} brand={spec.brand} />;
+      return <HeroHookScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "stat_showcase":
-      return <StatShowcaseScene scene={scene} brand={spec.brand} />;
+      return <StatShowcaseScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "icon_list":
-      return <IconListScene scene={scene} brand={spec.brand} />;
+      return <IconListScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "step_timeline":
-      return <StepTimelineScene scene={scene} brand={spec.brand} />;
+      return <StepTimelineScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "comparison":
-      return <ComparisonScene scene={scene} brand={spec.brand} />;
+      return <ComparisonScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "bento_grid":
-      return <BentoGridScene scene={scene} brand={spec.brand} />;
+      return <BentoGridScene scene={scene} brand={brand} globalStyle={gStyle} />;
     case "cta_outro":
-      return <CtaOutroScene scene={scene} brand={spec.brand} />;
+      return <CtaOutroScene scene={scene} brand={brand} globalStyle={gStyle} />;
     default:
-      return <HeroHookScene scene={scene} brand={spec.brand} />;
+      return <HeroHookScene scene={scene} brand={brand} globalStyle={gStyle} />;
   }
 };
 
@@ -47,13 +49,16 @@ const SceneWrapper: React.FC<{
   const bgMode =
     scene.background || (bgAsset ? (isVid ? "video" : "photo") : "blueprint");
 
+  const st = resolveStyle(spec.brand.palette, spec.style, scene.style);
+
   return (
-    <SceneFade>
+    <SceneFade isFirst={sceneIndex === 0} isLast={sceneIndex === totalScenes - 1}>
       <Backdrop
         mode={bgMode}
         palette={spec.brand.palette}
         asset={bgAsset}
         sceneIndex={sceneIndex}
+        scrimOpacity={st.scrimOpacity}
       />
       <StoryChrome
         brand={spec.brand}

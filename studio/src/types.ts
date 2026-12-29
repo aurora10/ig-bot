@@ -57,6 +57,16 @@ export interface ComparisonSide {
   points: string[];
 }
 
+export interface StyleOverride {
+  headlineColor?: string;
+  subheadlineColor?: string;
+  accentColor?: string;
+  headlineScale?: number;
+  bodyScale?: number;
+  scrimOpacity?: number;
+  cardRadius?: number;
+}
+
 export interface ReelScene {
   id: string;
   type: SceneType;
@@ -67,6 +77,7 @@ export interface ReelScene {
   icon?: string;
   background?: BackgroundMode;
   backgroundAsset?: string;
+  style?: StyleOverride;
   // stat_showcase
   statValue?: string;
   statTarget?: number;
@@ -100,5 +111,6 @@ export interface ReelSpec {
   audioAsset?: string;
   audioVolume?: number;
   showSafeZones?: boolean;
+  style?: StyleOverride;
   scenes: ReelScene[];
 }

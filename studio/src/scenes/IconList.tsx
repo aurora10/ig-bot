@@ -1,15 +1,17 @@
 import React from "react";
 import { AbsoluteFill } from "remotion";
-import { BrandConfig, ReelScene } from "../types";
+import { BrandConfig, ReelScene, StyleOverride } from "../types";
 import { SAFE_ZONE } from "../components/Backdrop";
 import { Icon } from "../components/Icon";
-import { Eyebrow, useEnter } from "../components/Motion";
+import { Eyebrow, resolveStyle, useEnter } from "../components/Motion";
 
-export const IconListScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> = ({
-  scene,
-  brand,
-}) => {
+export const IconListScene: React.FC<{
+  scene: ReelScene;
+  brand: BrandConfig;
+  globalStyle?: StyleOverride;
+}> = ({ scene, brand, globalStyle }) => {
   const { palette } = brand;
+  const st = resolveStyle(palette, globalStyle, scene.style);
   const headIn = useEnter(4, 18, 130);
   const items = scene.items || [];
 
@@ -32,16 +34,16 @@ export const IconListScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
         justifyContent: "center",
       }}
     >
-      <Eyebrow text={scene.eyebrow} accent={palette.accent} delay={2} />
+      <Eyebrow text={scene.eyebrow} accent={st.accentColor} delay={2} />
 
       <h2
         style={{
           fontFamily: "Space Grotesk, Inter, sans-serif",
-          fontSize: 68,
+          fontSize: Math.round(68 * st.headlineScale),
           fontWeight: 700,
           lineHeight: 1.04,
           letterSpacing: "-0.025em",
-          color: palette.text,
+          color: st.headlineColor,
           margin: 0,
           marginBottom: 46,
           opacity: headIn,
@@ -63,7 +65,7 @@ export const IconListScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
                 alignItems: "center",
                 gap: 28,
                 padding: "30px 32px",
-                borderRadius: 30,
+                borderRadius: st.cardRadius,
                 background: palette.bgCardGlass,
                 border: `1px solid ${palette.border}`,
                 backdropFilter: "blur(18px)",
@@ -105,9 +107,9 @@ export const IconListScene: React.FC<{ scene: ReelScene; brand: BrandConfig }> =
                   <div
                     style={{
                       fontFamily: "Inter, sans-serif",
-                      fontSize: 27,
+                      fontSize: Math.round(27 * st.bodyScale),
                       lineHeight: 1.32,
-                      color: palette.textMuted,
+                      color: st.subheadlineColor,
                     }}
                   >
                     {item.subtitle}

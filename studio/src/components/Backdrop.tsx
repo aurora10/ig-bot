@@ -25,7 +25,8 @@ export const Backdrop: React.FC<{
   palette: BrandPalette;
   asset?: string;
   sceneIndex: number;
-}> = ({ mode, palette, asset, sceneIndex }) => {
+  scrimOpacity?: number;
+}> = ({ mode, palette, asset, sceneIndex, scrimOpacity = 0.8 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames, fps } = useVideoConfig();
   const t = frame / fps;
@@ -93,7 +94,7 @@ export const Backdrop: React.FC<{
           {/* Editorial dark slate scrim for ultra-crisp infographic legibility */}
           <AbsoluteFill
             style={{
-              background: `linear-gradient(180deg, rgba(14,19,24,0.82) 0%, rgba(14,19,24,0.72) 45%, rgba(14,19,24,0.90) 100%)`,
+              background: `linear-gradient(180deg, rgba(14,19,24,${Math.min(0.96, scrimOpacity + 0.02).toFixed(2)}) 0%, rgba(14,19,24,${Math.max(0.15, scrimOpacity - 0.08).toFixed(2)}) 45%, rgba(14,19,24,${Math.min(0.98, scrimOpacity + 0.1).toFixed(2)}) 100%)`,
             }}
           />
         </>

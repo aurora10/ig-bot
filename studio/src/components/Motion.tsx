@@ -1,7 +1,25 @@
 import React from "react";
 import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { BrandConfig } from "../types";
+import { BrandConfig, ReelScene, StyleOverride } from "../types";
 import { SAFE_ZONE } from "./Backdrop";
+
+export const resolveStyle = (
+  palette: BrandConfig["palette"],
+  globalStyle?: StyleOverride,
+  sceneStyle?: StyleOverride
+) => {
+  const clamp = (v: number | undefined, lo: number, hi: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+  return {
+    headlineColor: sceneStyle?.headlineColor || globalStyle?.headlineColor || palette.text,
+    subheadlineColor: sceneStyle?.subheadlineColor || globalStyle?.subheadlineColor || palette.textMuted,
+    accentColor: sceneStyle?.accentColor || globalStyle?.accentColor || palette.accent,
+    headlineScale: clamp(sceneStyle?.headlineScale ?? globalStyle?.headlineScale, 0.7, 1.4, 1),
+    bodyScale: clamp(sceneStyle?.bodyScale ?? globalStyle?.bodyScale, 0.75, 1.35, 1),
+    scrimOpacity: clamp(sceneStyle?.scrimOpacity ?? globalStyle?.scrimOpacity, 0.2, 0.96, 0.8),
+    cardRadius: clamp(sceneStyle?.cardRadius ?? globalStyle?.cardRadius, 8, 48, 30),
+  };
+};
 
 export const useEnter = (delayFrames = 0, damping = 18, stiffness = 135) => {
   const frame = useCurrentFrame();
@@ -13,11 +31,16 @@ export const useEnter = (delayFrames = 0, damping = 18, stiffness = 135) => {
   });
 };
 
-export const SceneFade: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const SceneFade: React.FC<{ children: React.ReactNode; isFirst?: boolean; isLast?: boolean }> = ({
+  children,
+  isFirst = false,
+  isLast = false,
+}) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
-  const fadeIn = Math.min(1, frame / 8);
-  const fadeOut = Math.min(1, (durationInFrames - frame) / 9);
+  // Never start the opening frame at black/opacity 0 (players & IG use frame 0 as fallback thumbnail).
+  const fadeIn = isFirst ? 1 : Math.min(1, frame / 8);
+  const fadeOut = isLast ? 1 : Math.min(1, (durationInFrames - frame) / 9);
   const opacity = Math.max(0, Math.min(fadeIn, fadeOut));
   return <AbsoluteFill style={{ opacity }}>{children}</AbsoluteFill>;
 };

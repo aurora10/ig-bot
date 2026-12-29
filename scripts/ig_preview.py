@@ -18,6 +18,8 @@ import os
 import queue
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -28,8 +30,10 @@ from flask import Flask, Response, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
 import ig_reel
-from ig_common import atomic_write_json, dirs, iso, load_accounts, now_utc, read_json, log
-from ig_store import list_jobs
+from ig_common import (
+    PROJECT, atomic_write_json, dirs, iso, load_accounts, now_utc, read_json, log,
+)
+from ig_store import list_jobs, load_job
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 250 * 1024 * 1024  # 250 MB upload cap
@@ -422,6 +426,55 @@ def api_chat_edit(reel_id):
         return jsonify({"error": str(e)}), 500
 
 
+@app.put("/api/reels/<reel_id>/style")
+def api_update_style(reel_id):
+    body = request.get_json(force=True) or {}
+    try:
+        spec = ig_reel.update_style(
+            reel_id,
+            palette_patch=body.get("palette"),
+            global_style=body.get("global_style"),
+            scene_styles=body.get("scene_styles"),
+        )
+        if body.get("render", True):
+            _enqueue_render(reel_id)
+        return jsonify({"spec": spec})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.post("/api/reels/<reel_id>/style/chat")
+def api_style_chat(reel_id):
+    body = request.get_json(force=True) or {}
+    instr = (body.get("instruction") or "").strip()
+    if not instr:
+        return jsonify({"error": "Describe the visual style change you want."}), 400
+    try:
+        res = ig_reel.apply_style_request(reel_id, instr)
+        if res["changed"] and body.get("render", True):
+            _enqueue_render(reel_id)
+        return jsonify({
+            "summary": res["summary"],
+            "changed": res["changed"],
+            "rendering": bool(res["changed"] and body.get("render", True)),
+            "spec": res["spec"],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.post("/api/reels/<reel_id>/style/reset")
+def api_style_reset(reel_id):
+    body = request.get_json(silent=True) or {}
+    try:
+        spec = ig_reel.reset_style_to_brand(reel_id)
+        if body.get("render", True):
+            _enqueue_render(reel_id)
+        return jsonify({"spec": spec})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
 @app.put("/api/reels/<reel_id>/scene/<int:idx>")
 def api_update_scene(reel_id, idx):
     body = request.get_json(force=True) or {}
@@ -523,6 +576,127 @@ def api_revert(reel_id):
         return jsonify({"error": str(e)}), 400
 
 
+# Publish runner state (for immediate "Publish Now" & "Run Due Jobs Now")
+_PUBLISH_LOCK = threading.Lock()
+_PUBLISH_STATE: dict = {"status": "idle", "message": "", "job_ids": [], "jobs": [], "output": ""}
+
+
+def _set_publish_state(**kw):
+    with _PUBLISH_LOCK:
+        _PUBLISH_STATE.update(kw)
+        _PUBLISH_STATE["ts"] = time.time()
+
+
+def _snapshot_job_outcomes(job_ids: list[str]) -> list[dict]:
+    out = []
+    for jid in job_ids:
+        j = load_job(jid)
+        if not j:
+            continue
+        out.append({
+            "job_id": jid,
+            "status": j.get("status"),
+            "permalink": j.get("permalink"),
+            "media_id": j.get("media_id"),
+            "error": j.get("error"),
+        })
+    return out
+
+
+def _start_publish_pass(job_ids: list[str] | None = None) -> bool:
+    with _PUBLISH_LOCK:
+        if _PUBLISH_STATE.get("status") == "running":
+            return False
+        targets = list(job_ids or [j["job_id"] for j in list_jobs("queue")])
+        _PUBLISH_STATE.update({
+            "status": "running",
+            "message": "Uploading & publishing to Instagram...",
+            "job_ids": targets,
+            "jobs": [],
+            "output": "",
+            "ts": time.time(),
+        })
+
+    def _run():
+        try:
+            p = subprocess.run(
+                [sys.executable, str(PROJECT / "scripts" / "ig_worker.py"), "--once"],
+                capture_output=True, text=True, timeout=660,
+            )
+            combined = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
+            outcomes = _snapshot_job_outcomes(targets)
+            if p.returncode != 0:
+                _set_publish_state(
+                    status="error",
+                    message=combined[-400:] or f"worker exited with code {p.returncode}",
+                    jobs=outcomes,
+                    output=combined[-1500:],
+                )
+                return
+            pub_count = sum(1 for o in outcomes if o["status"] == "published")
+            fail_count = sum(1 for o in outcomes if o["status"] in ("failed", "missed"))
+            if fail_count:
+                msg = f"Finished: {pub_count} published, {fail_count} failed/missed."
+                st = "error" if pub_count == 0 else "done"
+            elif pub_count:
+                msg = f"Published {pub_count} Reel(s) to Instagram!"
+                st = "done"
+            else:
+                msg = combined.splitlines()[-1] if combined else "Worker pass complete (no due jobs published)."
+                st = "done"
+            _set_publish_state(status=st, message=msg, jobs=outcomes, output=combined[-1500:])
+        except Exception as e:
+            _set_publish_state(
+                status="error",
+                message=str(e),
+                jobs=_snapshot_job_outcomes(targets),
+            )
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def _tag_job_source(job_id: str, reel_id: str, where_hint: str | None = None):
+    if not job_id:
+        return
+    for folder in ([where_hint] if where_hint else []) + ["queue", "drafts"]:
+        p = dirs()[folder] / f"{job_id}.json"
+        if p.exists():
+            data = read_json(p)
+            if data is not None:
+                data["source_reel_id"] = reel_id
+                atomic_write_json(p, data)
+            return
+
+
+def _queued_matches_for_reel(reel_id: str) -> list[dict]:
+    """Return active queued jobs that match this Reel (by source_reel_id or exact caption)."""
+    try:
+        spec = ig_reel.load_spec(reel_id)
+    except FileNotFoundError:
+        return []
+    cap = (spec.get("caption") or "").strip()
+    matches = []
+    for j in list_jobs("queue"):
+        if j.get("status") in ("cancelled", "failed", "missed", "published"):
+            continue
+        same_id = j.get("source_reel_id") == reel_id
+        same_cap = bool(cap and (j.get("caption") or "").strip() == cap)
+        if same_id or same_cap:
+            matches.append({
+                "job_id": j.get("job_id"),
+                "status": j.get("status"),
+                "publish_at": j.get("publish_at"),
+                "account": j.get("account"),
+            })
+    return matches
+
+
+def _extract_job_id(output: str) -> str | None:
+    m = re.search(r"\b(?:queued|drafted)\s+([0-9a-f]{12,24})\b", output)
+    return m.group(1) if m else None
+
+
 # ---- Routes: Batch Approve & Schedule + Live Queue -----------------------
 
 @app.post("/api/schedule/preview")
@@ -545,26 +719,15 @@ def api_schedule_preview():
             time_hhmm=time_hhmm,
             every_days=every_days,
         )
-        return jsonify({
-            "items": [
-                {"reel_id": rid, **slots[i]}
-                for i, rid in enumerate(reel_ids)
-            ]
-        })
+        items = [{"reel_id": rid, **slots[i]} for i, rid in enumerate(reel_ids)]
     elif mode == "now":
-        return jsonify({
-            "items": [
-                {"reel_id": rid, "display": "Next worker pass (immediate)"}
-                for rid in reel_ids
-            ]
-        })
+        items = [{"reel_id": rid, "display": "Publish immediately (starts worker now)"} for rid in reel_ids]
     else:
-        return jsonify({
-            "items": [
-                {"reel_id": rid, "display": "Saved in drafts/ (unscheduled)"}
-                for rid in reel_ids
-            ]
-        })
+        items = [{"reel_id": rid, "display": "Saved in drafts/ (unscheduled)"} for rid in reel_ids]
+
+    for it in items:
+        it["already_queued"] = _queued_matches_for_reel(it["reel_id"])
+    return jsonify({"items": items})
 
 
 @app.post("/api/schedule/confirm")
@@ -572,10 +735,12 @@ def api_schedule_confirm():
     body = request.get_json(force=True) or {}
     items = body.get("items") or []
     account = body.get("account") or None
+    run_now = bool(body.get("run_now", True))
     if not items:
         return jsonify({"error": "No videos selected."}), 400
 
     results = []
+    now_job_ids: list[str] = []
     for it in items:
         rid = it.get("reel_id")
         mode = it.get("mode") or "draft"
@@ -587,11 +752,57 @@ def api_schedule_confirm():
                 date_str=it.get("date") or None,
                 at=it.get("at") or None,
             )
-            results.append({"reel_id": rid, "ok": True, "output": out})
+            jid = _extract_job_id(out)
+            if jid:
+                _tag_job_source(jid, rid, "drafts" if mode == "draft" else "queue")
+                if mode == "now":
+                    now_job_ids.append(jid)
+            results.append({"reel_id": rid, "job_id": jid, "ok": True, "output": out})
         except Exception as e:
             results.append({"reel_id": rid, "ok": False, "error": str(e)})
+
+    publishing = False
+    if now_job_ids and run_now:
+        publishing = _start_publish_pass(now_job_ids)
     ok_count = sum(1 for r in results if r["ok"])
-    return jsonify({"ok_count": ok_count, "total": len(results), "results": results})
+    return jsonify({
+        "ok_count": ok_count,
+        "total": len(results),
+        "results": results,
+        "publishing": publishing,
+        "publish_job_ids": now_job_ids,
+    })
+
+
+@app.get("/api/publish/status")
+def api_publish_status():
+    with _PUBLISH_LOCK:
+        snap = dict(_PUBLISH_STATE)
+    if snap.get("job_ids") and snap.get("status") in ("done", "error", "running"):
+        snap["jobs"] = _snapshot_job_outcomes(snap["job_ids"])
+    return jsonify(snap)
+
+
+@app.post("/api/queue/run-now")
+def api_queue_run_now():
+    started = _start_publish_pass()
+    with _PUBLISH_LOCK:
+        snap = dict(_PUBLISH_STATE)
+    return jsonify({"started": started, "state": snap})
+
+
+@app.post("/api/queue/<job_id>/cancel")
+def api_queue_cancel(job_id):
+    if not re.match(r"^[0-9a-zA-Z_-]{4,64}$", job_id):
+        return jsonify({"error": "invalid job_id"}), 400
+    p = subprocess.run(
+        [sys.executable, str(PROJECT / "scripts" / "ig_jobs.py"), "cancel", job_id],
+        capture_output=True, text=True, timeout=30,
+    )
+    out = ((p.stdout or "") + " " + (p.stderr or "")).strip()
+    if p.returncode != 0:
+        return jsonify({"error": out or f"cancel failed (exit {p.returncode})"}), 400
+    return jsonify({"ok": True, "output": out})
 
 
 @app.get("/api/queue")
@@ -599,6 +810,7 @@ def api_queue():
     def _clean(j):
         return {
             "job_id": j.get("job_id"),
+            "source_reel_id": j.get("source_reel_id"),
             "status": j.get("status"),
             "format": j.get("format"),
             "account": j.get("account"),

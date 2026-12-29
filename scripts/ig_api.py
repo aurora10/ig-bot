@@ -154,13 +154,17 @@ def create_image_container(account, image_url, caption=None, is_story=False):
     return data["id"]
 
 
-def create_resumable_container(account, media_type, caption=None, share_to_feed=True):
+def create_resumable_container(account, media_type, caption=None,
+                               share_to_feed=True, thumb_offset_ms=None):
     c = Client(account["access_token"])
     payload = {"media_type": media_type, "upload_type": "resumable"}
     if caption:
         payload["caption"] = caption
-    if media_type == "REELS" and share_to_feed:
-        payload["share_to_feed"] = True
+    if media_type == "REELS":
+        if share_to_feed:
+            payload["share_to_feed"] = True
+        if thumb_offset_ms is not None:
+            payload["thumb_offset"] = int(thumb_offset_ms)
     return c.request("POST", graph_url(f"{account['ig_user_id']}/media"),
                      json_body=payload, auth_param=True)
 
